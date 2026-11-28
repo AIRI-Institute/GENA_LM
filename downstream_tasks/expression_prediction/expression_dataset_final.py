@@ -20,10 +20,43 @@ import sys
 import json
 from transformers import AutoTokenizer
 from multiprocessing import Pool
-from downstream_tasks.expression_prediction.datasets.src.utils import convert_fm_relative_path_to_absolute_path
+#from downstream_tasks.expression_prediction.datasets.src.utils import convert_fm_relative_path_to_absolute_path
 from pathlib import Path
 
+def convert_fm_relative_path_to_absolute_path(path, file_mappings_path):
+	"given a relative path of file and a file_mappings_path, return the absolute path"
+	if os.path.isfile(file_mappings_path):
+		base_path = os.path.abspath(os.path.dirname(file_mappings_path))
+	elif os.path.isdir(file_mappings_path):
+		base_path = os.path.abspath(file_mappings_path)
+	else:
+		raise ValueError(f"Invalid base_path for metadata file: {file_mappings_path}")
+	return os.path.abspath(os.path.join(base_path, path))
 
+def genome_regions(tss, tes, reverse, chromosome_length, num_before, token_len_for_fetch):
+    flank = num_before * token_len_for_fetch
+    if reverse:
+        return (tss, min(tss + flank, chromosome_length)), (tes, tss)
+    return (max(tss - flank, 0), tss), (tss, tes)
+
+
+def reverse_complement(sequence):
+    return sequence.translate(str.maketrans('ACGTN', 'TGCAN'))[::-1]
+
+
+def encode_dna_region(tokenizer, sequence):
+    encoding = tokenizer.encode_plus(sequence, return_offsets_mapping=True)
+    return encoding["input_ids"][1:-1], encoding["offset_mapping"][1:-1]
+
+
+def add_dna_special_tokens(tokenizer, input_ids):
+    cls_id, sep_id = tokenizer.cls_token_id, tokenizer.sep_token_id
+    assert cls_id is not None and sep_id is not None, "Tokenizer must have CLS/SEP"
+    return [cls_id, *input_ids, sep_id]
+
+
+def tokenize_description(tokenizer, text, max_length):
+    return tokenizer(text, padding=False, truncation=True, max_length=max_length, return_tensors="pt")
 
 class ExpressionDataset(Dataset):
     def __init__(
