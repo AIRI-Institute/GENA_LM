@@ -163,8 +163,8 @@ What to run:
 | Target | Situation | Script |
 |---|---|---|
 | TPM/CPM tables | single assembly, annotation and intervals available | `qnorm_tpm_data.py` (3.1.1) |
-| TPM/CPM tables | many assemblies, no common annotation | `qref_norm.py` (3.1.2) |
-| TPM/CPM tables | samples added to an already normalized set | `apply_ref.py` (3.1.3) |
+| TPM/CPM tables | build and apply a shared reference across many assemblies without a common gene annotation | `qref_norm.py` (3.1.2) |
+| TPM/CPM tables | apply the saved `qref_norm.py` reference (`*_ref.npy`) to new samples in a dataset spanning many assemblies without a common gene annotation | `apply_ref.py` (3.1.3) |
 | bigWig | one genome | `qnorm_bigwig_fixed.py` → `qnorm_bigwigs()` (3.2.1) |
 | bigWig | several assemblies, whole set in one go | `qnorm_bw_global_reference.py` (3.2.2) |
 | bigWig | several assemblies, in parts or with later additions | `qnorm_bw_build_reference.py` + `qnorm_bw_apply_reference.py` (3.2.3) |
@@ -234,16 +234,16 @@ file_mappings_qref_ref.csv     # the same in readable form
 <sample>_qref.csv              # one per sample
 ```
 
-#### 3.1.3. `apply_ref.py` — add samples to an existing set
+#### 3.1.3. `apply_ref.py` — reuse a shared reference for multi-species expression
 
-**When:** the set has grown and the already computed distribution must not shift.
+**When:** adding samples to a TPM/CPM dataset spanning many assemblies without a common gene annotation. Pass the `*_ref.npy` saved by `qref_norm.py` in 3.1.2 to keep the new samples on the same scale as the existing ones.
 
 ```bash
 cd "$EP/datasets/src"
 python apply_ref.py <REF_NPY> <FILE_MAPPINGS_CSV> --tpm-col tpm --suffix _qref
 ```
 
-**What it does:** takes the ready `_ref.npy` from 3.1.2 and applies it to the new samples. Positive values are mapped onto the reference, zeros stay zeros, NaN/Inf are left alone.
+**What it does:** maps the positive finite values in each sample's one-row expression CSV to the shared reference by rank, without matching gene IDs across samples. Zeros, NaNs, and infinities are preserved.
 
 **Output:** `<sample>_qref.csv` and an updated file_mappings.
 
