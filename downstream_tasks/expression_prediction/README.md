@@ -156,6 +156,8 @@ Note that we have recommended genomes for many species [here](https://github.com
 
 Different experiments arrive on different scales: different sequencing depth, different protocol, different lab. Without aligning them the model learns to tell protocols apart rather than biology. Qnorm brings all tracks to a common distribution.
 
+All QNorm reference files are stored on S3 under `s3://genalm/expr/datasets/qnorm_references/`.
+
 The scripts live in `$EP/datasets/src/` and are run **from that directory** — except the per-chromosome bigWig variant, which lives elsewhere (3.2.1).
 
 What to run:
