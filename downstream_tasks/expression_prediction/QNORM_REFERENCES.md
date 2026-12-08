@@ -22,8 +22,4 @@ The quantile normalization references are stored at [s3://genalm/expr/datasets/q
 | `rna/GRCm39/1` | CPM | GRCm39 (mm39) | `snRNA_MAT_artem`, `snRNA_Plant_artem` | — | `qnorm_reference.npz` reconstructed from 19 samples | 2026-06-01 | N/A |
 | `rna/multispecies/1` | TPM | Multiple assemblies | `multi_species_rna_geo_artem` | — | One reference shared across assemblies, in CSV and NPY formats | 2026-01-09 | N/A |
 
-The scaling coefficient is `transform_targets_bw.coefficient` in the training config. It multiplies the normalized bigWig targets before loss calculation.
-
-When a run date is unavailable, the reference date is taken from the saved reference file or the original normalized matrix used for reconstruction.
-
 See the [Qnorm guide](README.md#3-qnorm) for the commands to apply or build a reference.
