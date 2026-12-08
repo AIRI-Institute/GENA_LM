@@ -154,246 +154,231 @@ Note that we have recommended genomes for many species [here](https://github.com
 
 ## 3. Qnorm
 
-Different experiments arrive on different scales: different sequencing depth, different protocol, different lab. Without aligning them the model learns to tell protocols apart rather than biology. Qnorm brings all tracks to a common distribution.
+Choose the command based on your data type and whether you have a saved reference.
 
-All QNorm reference files are stored on S3 under `s3://genalm/expr/datasets/qnorm_references/`.
+Run the commands from `$EP/datasets/src/`. The local reference catalog is `../data/qnorm_references/`.
 
-The scripts live in `$EP/datasets/src/` and are run **from that directory** — except the per-chromosome bigWig variant, which lives elsewhere (3.2.1).
+### 3.1. TPM/CPM
 
-What to run:
-
-| Target | Situation | Script |
+| Saved reference | Fixed gene annotation, one assembly | No common gene annotation, multiple assemblies |
 |---|---|---|
-| TPM/CPM tables | single assembly, annotation and intervals available | `qnorm_tpm_data.py` (3.1.1) |
-| TPM/CPM tables | build and apply a shared reference across many assemblies without a common gene annotation | `qref_norm.py` (3.1.2) |
-| TPM/CPM tables | apply the saved `qref_norm.py` reference (`*_ref.npy`) to new samples in a dataset spanning many assemblies without a common gene annotation | `apply_ref.py` (3.1.3) |
-| bigWig | one genome | `qnorm_bigwig_fixed.py` → `qnorm_bigwigs()` (3.2.1) |
-| bigWig | several assemblies, whole set in one go | `qnorm_bw_global_reference.py` (3.2.2) |
-| bigWig | several assemblies, in parts or with later additions | `qnorm_bw_build_reference.py` + `qnorm_bw_apply_reference.py` (3.2.3) |
+| No | `qnorm_tpm_data.py` (§3.1.1) | `qref_norm.py` (§3.1.3) |
+| Yes | `qnorm_tpm_data.py --apply-reference` (§3.1.2) | `apply_ref.py` (§3.1.4) |
 
-There is a single principle behind the choice: either the distribution is derived from the data itself — and then it shifts whenever samples are added — or it is fixed once into a reference file and afterwards applied to new data without moving the old. **For growing sets and for multi-species, always the second path.**
+#### 3.1.1. Build and apply a single-assembly reference
 
-The originals are never overwritten: normalized data is written next to them with a suffix.
+**What do I need?**
 
-The `norm_bw` flag (3.3) stands apart: it is not quantile normalization but a division of the signal by a single coefficient — the track's total coverage taken from the metadata. It replaces nothing in the table and combines with any row in it.
+- `--filemappings_paths` — the `file_mappings.csv` with raw TPM/CPM paths. Use the same `genome` for all samples.
+- `--annotation` — the local `*_genes.csv` from [s3://genalm/expr/gene_annotations/](s3://genalm/expr/gene_annotations/). The script uses its coordinates to match genes to intervals. The default is `../data/genomes/<genome>/<genome>_genes.csv`.
+- `--intervals_prefix` — the local prefix of six tab-delimited CSVs with a `split` column (`train/valid/test × forward/reverse`) from [s3://genalm/expr/final/intervals/](s3://genalm/expr/final/intervals/). Use `human.` for hg38, `mouse.` for mm10, or `mouse_mm39.` for GRCm39.
+- `--reference-dir` — the local catalog where the reference is saved.
+- `--tpm-col` — the column in `file_mappings.csv` with paths to expression tables. The example uses `tpm`.
 
-### 3.1. TPM/CPM tables
-
-#### 3.1.1. `qnorm_tpm_data.py` — single assembly
-
-**When:** all tracks belong to one assembly, and `<genome>_genes.csv` plus intervals are available.
+**How do I use it?**
 
 ```bash
-cd "$EP/datasets/src"
 python qnorm_tpm_data.py \
-  --filemappings_paths ../data/<DATASET_NAME>/file_mappings.csv \
-  --save_path ../data/tpm/<DATASET_NAME>_ \
-  --intervals_prefix ../../intervals/hg38.
+  --filemappings_paths ../data/my_dataset/file_mappings.csv \
+  --annotation ../data/genomes/hg38/hg38_genes.csv \
+  --intervals_prefix ../../intervals/human. \
+  --reference-dir ../data/qnorm_references \
+  --tpm-col tpm
 ```
 
-`--save_path` is a **prefix**, not a folder: file names are appended to it. `--intervals_prefix` is a prefix too, with `{split}.{strand}.csv` appended.
+Pass all input mappings after a single `--filemappings_paths` flag. To rebuild just the reference from a previous run, repeat its build command with the original inputs and parameters and add `--reference-only`.
 
-**What it does:** collects the tables of all tracks, merges them by `<genome>_genes.csv`, labels genes as train/valid/test using the intervals, normalizes, then drops genes with `max(TPM) < 2` from train — but only if they account for no more than 20% (otherwise it logs that filtering was skipped, which is a reason to check the data scale: is this really TPM?).
+**What will I get?**
 
-**Output:**
+- `<sample>_qnorm.csv` beside each source sample and `file_mappings_qnorm.csv` beside each input mapping.
+- Raw and normalized matrices `file_mappings_tpms.csv` and `file_mappings_tpms_qnorm.csv` beside the first input mapping.
+- `qnorm_reference.npz` and `manifest.txt` in the next numbered folder under `rna/<genome>/`.
 
-```
-<save_path>tpms.csv            # genes × tracks matrix, raw
-<save_path>qnorm_tpms.csv      # the same after normalization
-<sample>_qnorm.csv             # next to each source file
-file_mappings_qnorm.csv        # next to the original, with updated paths
-```
+#### 3.1.2. Apply a saved single-assembly reference
 
-That last file is what later goes into `targets_path` in the config.
+**What do I need?**
 
-**Important:**
+- `--apply-reference` — local path to `qnorm_reference.npz`. On DNA, the project archives are under `../data/qnorm_references/`. The shared S3 catalog for published references is [s3://genalm/expr/datasets/qnorm_references/](s3://genalm/expr/datasets/qnorm_references/).
+- `--filemappings_paths` — the `file_mappings.csv` for the new samples. Use the same assembly and expression units and supply a finite value for each versioned gene ID in the archive.
+- `--tpm-col` — the column with paths to expression tables.
 
-- all file_mappings in one run must belong to **one assembly**: there is an `assert` on a single `genome` inside. Human and mouse are normalized in separate runs;
-- `--intervals_prefix` must be from the same assembly, otherwise the merge with the intervals comes out empty;
-- `gene_id` values in the tables must match `<genome>_genes.csv` — on a mismatch the script fails with `Less than 1000 genes in <file>`;
-- the tabular column must be named `csv`, `tsv` or `CPM`. This script does not see a `tpm` column — use `qref_norm.py` for that;
-- `--filemappings_paths` is declared as `nargs="+"`: list all paths **after a single flag**. A flag given twice keeps only the last value, and part of the data silently never reaches normalization.
-
-Requires `pip install qnorm`. Other arguments: `--ncpus` (8), `--num_cell_types` (for debugging), `--selected_targets_path`, `--pseudo_count`.
-
-#### 3.1.2. `qref_norm.py` — multi-species
-
-**When:** many assemblies, no common annotation.
+**How do I use it?**
 
 ```bash
-cd "$EP/datasets/src"
-python qref_norm.py ../data/<DATASET_NAME>/file_mappings.csv --tpm-col tpm --suffix _qref
+python qnorm_tpm_data.py \
+  --apply-reference /abs/path/qnorm_reference.npz \
+  --filemappings_paths ../data/new_dataset/file_mappings.csv \
+  --tpm-col tpm
 ```
 
-**What it does:** builds a reference distribution as the median of the quantile functions across all samples and maps every sample onto it. Zeros stay zeros.
+**What will I get?**
 
-**Output:**
+- `<sample>_qnorm_ref.csv` with normalized values for the genes retained in the reference.
+- `file_mappings_qnorm.csv` with paths to the normalized tables.
 
-```
-file_mappings_qref.csv         # updated paths
-file_mappings_qref_ref.npy     # the reference — keep it, it is needed for 3.1.3
-file_mappings_qref_ref.csv     # the same in readable form
-<sample>_qref.csv              # one per sample
-```
+#### 3.1.3. Build and apply a reference without a common annotation
 
-#### 3.1.3. `apply_ref.py` — reuse a shared reference for multi-species expression
+**What do I need?**
 
-**When:** adding samples to a TPM/CPM dataset spanning many assemblies without a common gene annotation. Pass the `*_ref.npy` saved by `qref_norm.py` in 3.1.2 to keep the new samples on the same scale as the existing ones.
+- First argument — a `file_mappings.csv` with paths to expression tables from sets without a common annotation.
+- `--tpm-col` — the column with paths to expression tables.
+- `--suffix` — the suffix for output files.
+
+**How do I use it?**
 
 ```bash
-cd "$EP/datasets/src"
-python apply_ref.py <REF_NPY> <FILE_MAPPINGS_CSV> --tpm-col tpm --suffix _qref
+python qref_norm.py ../data/multispecies/file_mappings.csv --tpm-col tpm --suffix _qref
 ```
 
-**What it does:** maps the positive finite values in each sample's one-row expression CSV to the shared reference by rank, without matching gene IDs across samples. Zeros, NaNs, and infinities are preserved.
+**What will I get?**
 
-**Output:** `<sample>_qref.csv` and an updated file_mappings.
+- Normalized tables and `file_mappings_qref.csv` with their paths. Zero values are preserved.
+- `file_mappings_qref_ref.npy` for new samples and a reference copy in `file_mappings_qref_ref.csv`.
 
-Re-running `qref_norm.py` over the extended set is not a substitute here: it would shift the distribution and put the new data out of step with an already trained model.
+#### 3.1.4. Apply a saved reference without a common annotation
+
+**What do I need?**
+
+- First argument — local path to the saved `*_ref.npy` from `qref_norm.py`. The shared S3 catalog is [s3://genalm/expr/datasets/qnorm_references/](s3://genalm/expr/datasets/qnorm_references/).
+- Second argument — a `file_mappings.csv` pointing to one-row CSVs for the new samples.
+- `--tpm-col` — the column with paths to expression tables.
+- `--suffix` — the suffix for output files.
+
+**How do I use it?**
+
+```bash
+python apply_ref.py /abs/path/file_mappings_qref_ref.npy \
+  ../data/new_dataset/file_mappings.csv --tpm-col tpm --suffix _qref
+```
+
+**What will I get?**
+
+- `<sample>_qref.csv` and `file_mappings_qref.csv`. The saved reference is applied to positive finite values.
 
 ### 3.2. bigWig
 
-There are two different approaches here, and the choice is determined by the number of assemblies.
-
-| | one genome | several assemblies |
+| Saved reference | Per chromosome, one assembly | Global, shared across assemblies |
 |---|---|---|
-| Reference | **one per chromosome** | **a single shared one** for everything |
-| Tool | `qnorm_bigwig_fixed.py` (3.2.1) | `qnorm_bw_*_reference.py` (3.2.2–3.2.3) |
+| No | `qnorm_bw.py` (§3.2.1) | `qnorm_bw_global_reference.py` (§3.2.3) |
+| Yes | `qnorm_bw_apply_chrom_references.py` (§3.2.2) | `qnorm_bw_apply_reference.py` (§3.2.4) |
 
-The logic is simple: in samples from one assembly the chromosomes correspond to each other, so the distribution can be aligned separately for each — which is more precise. Across species chromosomes are not comparable, leaving one distribution for the whole genome.
+#### 3.2.1. Build and apply per-chromosome references
 
-Common to both: the **input** is a CSV/TSV table with a column of bigWig paths, the **output** is new `.qnorm.bw` files next to the originals. `pyBigWig` is required; `matplotlib` for the quantile-curve plots.
+**What do I need?**
 
-Three things everyone trips over:
+- `--input` — a table with absolute paths to bigWigs from one assembly.
+- `--bw-col` — the column with bigWig paths. For separate forward and reverse signals, choose the relevant strand column.
+- `--out-table` — path to the output table.
+- `--blacklist` — optional BED for your assembly with regions to exclude from the calculation and output tracks. On DNA, the project’s BED files are in `../data/black_list/`.
+- `--chrom-jobs` — the number of chromosome workers.
 
-- **paths are taken from the table as-is**, without being resolved relative to it — unlike `file_mappings.csv`. Absolute paths are required, otherwise the files will not be found;
-- there are two signal columns, `forward_bw` and `reverse_bw`, which means **two runs**, one per strand;
-- the scripts do not edit `file_mappings.csv` — copy the new paths there yourself.
-
-#### 3.2.1. One genome: per-chromosome reference
-
-**When:** all bigWigs belong to a single assembly.
-
-The `qnorm_bigwigs()` function. **For each chromosome separately** it builds a reference as the per-quantile median across all samples and maps every file onto it. Zeros form their own tie group and, with `tie_stat="min"` (the default), stay zeros.
-
-There is no CLI, and no import either: in the notebooks the whole function body is simply pasted into cells, and `qnorm_bigwig_fixed.py` is an exported copy of that same code. So you either run the definition cells, or put the `.py` next to your notebook and import it yourself.
-
-An actual call from `qnorm_bw_process.ipynb` (mouse mm39):
-
-```python
-out_df = qnorm_bigwigs(
-    df_bw,
-    bw_col="bw",
-    out_suffix=".qnorm_final.bw",
-    grid_size=200001,
-    round_decimals=6,
-    chrom_filter=None,
-    skip_existing=True,
-    tie_stat="min",
-    show_progress=True,
-    zero_clip_eps=1e-12,
-    blacklist_bed=".../datasets/data/ATACseq_Egor/mm39.blacklist.bed",
-    save_ref_to_bed_dir=True,
-    log_level=logging.INFO,
-)
-```
-
-For human, `qnorm_bw.ipynb` does the same with `hg38_blacklist.v2.bed` and an explicit `chrom_filter=["chr1", ..., "chrM"]`.
-
-What to watch for in the parameters:
-
-- `blacklist_bed` — those regions are excluded from the statistics and **not written** to the output, they stay as holes. In the actual runs it is always set, one per genome;
-- `grid_size=200001` — the working runs use exactly this, not the default `20001`;
-- `save_ref_to_bed_dir=True` — the reference and the plots go into the folder holding the BED;
-- `chrom_filter` — either `None` or an explicit list of chromosomes;
-- `upper_tail_p` (0.999999) — winsorization of the upper tail before the reference is built; `plot_qcurves` — quantile curves per chromosome.
-
-> The files live outside the repository, on the `aspeedok` host under `/home/jovyan/shares/SR003.nfs2/aspeedok/notebooks/`: `qnorm_bigwig_fixed.py` itself and the notebooks `qnorm_bw.ipynb` (human), `qnorm_bw_process.ipynb` (mouse), `qnorm_multispecies.ipynb` (multi-species).
-
-#### 3.2.2. Several assemblies: one shared reference
-
-There are three scripts, related as follows:
-
-```
-$EP/datasets/src/
-├── qnorm_bw_global_reference.py    # shared core + "build and apply in one run" mode
-├── qnorm_bw_build_reference.py     # build the reference only
-└── qnorm_bw_apply_reference.py     # apply an existing one only
-```
-
-`qnorm_bw_global_reference.py` is build + apply together, and it also holds all the working code that the other two import. Keep the files in one folder: on their own, build and apply will not run.
-
-| | `global_reference` | `build` + `apply` |
-|---|---|---|
-| Reference is built from | the input files | the input files |
-| Applied to | the **same** files | any set |
-| Where the reference is saved | `qnorm_ref_global.tsv.gz` next to `--input`, name is fixed | the path you give in `--out-ref` |
-
-Hence the rule: **you must not run `global_reference` separately per species** — each species would get its own reference and its own scale. One reference for all is needed: `build` once, `apply` per set.
-
-The project's ready-made global reference (200001 points): `$GENALM_HOME/src/qnorm_ref_global_ref.tsv.gz`.
-
-Everything at once, when the set is not going to grow:
+**How do I use it?**
 
 ```bash
-cd "$EP/datasets/src"
+python qnorm_bw.py \
+  --input /abs/path/bw_table.csv --bw-col bw \
+  --out-table /abs/path/bw_table_qnorm.csv \
+  --blacklist /abs/path/assembly_blacklist.bed --chrom-jobs 4
+```
+
+**What will I get?**
+
+- Normalized bigWigs and the `--out-table` with a `qnorm_bw` column.
+- A `qnorm_ref_<chrom>.tsv.gz` for each chromosome beside the `--input` table.
+
+#### 3.2.2. Apply saved per-chromosome curves
+
+**What do I need?**
+
+- `--input` — a table with paths to new bigWigs.
+- `--bw-col` — the column with bigWig paths.
+- `--ref-dir` — local folder with the saved curves. The shared S3 catalog is [s3://genalm/expr/datasets/qnorm_references/](s3://genalm/expr/datasets/qnorm_references/). With `forward/` and `reverse/`, both references apply to every track. For a single strand, specify its subfolder and the corresponding bigWig column.
+- `--out-table` — path to the output table.
+- `--blacklist-bed` — the same BED if it was used to build the reference. On DNA, the project’s BED files are in `../data/black_list/`.
+- `--workers` — the number of worker processes.
+
+**How do I use it?**
+
+```bash
+python qnorm_bw_apply_chrom_references.py \
+  --input /abs/path/new_dataset/file_mappings.csv --bw-col bw \
+  --ref-dir /abs/path/per_chromosome_reference \
+  --out-table /abs/path/new_dataset/bw_qnorm.csv \
+  --blacklist-bed /abs/path/assembly_blacklist.bed --workers 4
+```
+
+**What will I get?**
+
+- Normalized bigWigs and the `--out-table` with `qnorm_bw_<label>` columns.
+- `<out-table stem>.references.json` with the applied references and settings.
+
+#### 3.2.3. Build and apply a global reference
+
+**What do I need?**
+
+- `--input` — one table with absolute paths to bigWigs from every assembly that needs a shared scale.
+- `--bw-col` — the column with bigWig paths.
+- `--out-table` — path to the output table.
+- `--ref-chrom-count` — the maximum number of usable chunks per track when building the reference.
+- `--chrom-jobs` — the number of worker processes.
+
+**How do I use it?**
+
+```bash
 python qnorm_bw_global_reference.py \
-  --input /abs/path/bw_table.csv --bw-col forward_bw \
-  --out-table /abs/path/bw_table.forward.qnorm.csv \
-  --ref-chrom-count 5 --chrom-jobs 16
+  --input /abs/path/all_tracks.csv --bw-col bw \
+  --out-table /abs/path/all_tracks_qnorm.csv \
+  --ref-chrom-count 5 --chrom-jobs 4
 ```
 
-The reference is saved along the way as `qnorm_ref_global.tsv.gz` in the `--input` folder — if you later need to bring new files onto the same scale, feed it to `qnorm_bw_apply_reference.py`.
+**What will I get?**
 
-#### 3.2.3. In parts: reference separately, application separately
+- Normalized bigWigs and the `--out-table` with a `qnorm_bw` column.
+- `qnorm_ref_global.tsv.gz` beside the `--input` table.
 
-**When:** the set is not normalized in one go — data arrives in batches, or it is more convenient to process one species/batch at a time. The reference is built **once over the whole set** and then applied to each part; that way all parts end up on one scale, and adding a new one does not shift those already normalized.
+#### 3.2.4. Apply a saved global reference
 
-The typical case is multi-species: the 103 species in `ATACseq_Egor_Multispecies` were normalized exactly this way. But it is not about species as such: a single assembly split into batches calls for the same approach.
+**What do I need?**
 
-Step 1, build the reference:
+- `--input` — a table with absolute paths to the new bigWigs.
+- `--bw-col` — the column with bigWig paths.
+- `--ref` — local path to the global `.tsv.gz` reference. The shared S3 catalog is [s3://genalm/expr/datasets/qnorm_references/](s3://genalm/expr/datasets/qnorm_references/). Use the same file for each new assembly or batch.
+- `--out-table` — path to the output table.
+- `--chrom-jobs` — the number of worker processes.
 
-```bash
-python qnorm_bw_build_reference.py \
-  --input /abs/path/all_species_bw.csv --bw-col forward_bw \
-  --out-ref /abs/path/ref.tsv.gz \
-  --ref-chrom-count 5 --ref-row-step 10 \
-  --plot-qcurves --plots-dir /abs/path/qc_plots
-```
-
-The output is a TSV.GZ with columns `q` and `x_ref`.
-
-Step 2, apply it to each set:
+**How do I use it?**
 
 ```bash
 python qnorm_bw_apply_reference.py \
-  --input /abs/path/<Species>_bw.csv --ref /abs/path/ref.tsv.gz \
-  --bw-col forward_bw \
-  --out-table /abs/path/<Species>_bw.forward.qnorm.csv \
-  --chrom-jobs 16
+  --input /abs/path/new_tracks.csv --bw-col bw \
+  --ref /abs/path/qnorm_ref_global.tsv.gz \
+  --out-table /abs/path/new_tracks_qnorm.csv --chrom-jobs 4
 ```
 
-The remaining flags (`--grid-size`, `--upper-tail-p`, `--tie-stat`, `--skip-existing`, `--chroms`, `--chunk-size-bp`) are in `--help`; the defaults work.
+**What will I get?**
 
-### 3.3. `norm_bw` — division by a coefficient
+- Normalized bigWigs and the `--out-table` with a `qnorm_bw` column.
 
-Note: this is not an alternative to qnorm described in 3.2. While 3.2 makes the shape of the target signal distribution similar for within-dataset samples, this (3.3) needs to make between-dataset samples similarly scaled. Qnorm remaps values onto a common distribution and does so in advance, into separate files. `norm_bw` is a single coefficient per track, applied at read time:
+### 3.3. Coverage scaling with `norm_bw`
+
+**What do I need?**
+
+- `bw` — the column with bigWig paths.
+- `norm_bw: true` — enables coverage scaling. Sample metadata must contain `forward_total_coverage` or `reverse_total_coverage`.
+
+**How do I use it?**
 
 ```yaml
-train_dataset_<name>:
+train_dataset_my_dataset:
   bw: bw
-  norm_bw: True
+  norm_bw: true
 ```
 
-The dataset divides the signal by the track's total coverage. It takes the coefficient from **each track's metadata json** — the fields `forward_total_coverage` / `reverse_total_coverage`, which `datasets/src/bam2bw.py` fills in during BAM → bigWig conversion.
+After changing `norm_bw`, rebuild the signal cache (§5). The option is unavailable for `MethylationDataset`.
 
-What it gives you: it removes the difference in library size. What it does not: track distributions do not become identical — dividing by a constant does not change the shape of a distribution. That is why the flag can be applied both to already normalized `.qnorm.bw` files and to raw ones.
+**What will I get?**
 
-**Important:**
-
-- the fields are read from the json, not from the identically named file_mappings columns; if they are missing there, `Missing normalization factor` goes to the log and the track stays unnormalized;
-- the flag is part of the signal cache hash — toggling it requires a recompute (section 5);
-- for `MethylationDataset` it is forbidden by an explicit `assert`: methylation is already expressed as a 0..1 fraction.
+- The dataset divides the signal by total coverage at read time. This works with raw and normalized bigWigs.
 
 ---
 
