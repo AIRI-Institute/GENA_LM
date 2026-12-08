@@ -156,7 +156,11 @@ Note that we have recommended genomes for many species [here](https://github.com
 
 Different experiments arrive on different scales: different sequencing depth, different protocol, different lab. Without aligning them the model learns to tell protocols apart rather than biology. Qnorm brings all tracks to a common distribution.
 
-Choose the command based on your data type and whether you have a saved reference.
+Check the [Qnorm reference catalog](QNORM_REFERENCES.md) for your signal type and genome assembly before choosing a command.
+
+- If a compatible reference is listed, use the apply-only command for its format.
+- If no compatible reference is listed, use the build-and-apply command for your data type.
+- If you are unsure which reference to use, contact the Expression Prediction team.
 
 Run the commands from `$EP/datasets/src/`. The local reference catalog is `../data/qnorm_references/`.
 
@@ -200,7 +204,7 @@ Pass all input mappings after a single `--filemappings_paths` flag. To rebuild j
 
 **What do I need?**
 
-- `--apply-reference` — local path to `qnorm_reference.npz`. On DNA, the project archives are under `../data/qnorm_references/`. The shared S3 catalog for published references is [s3://genalm/expr/datasets/qnorm_references/](s3://genalm/expr/datasets/qnorm_references/).
+- `--apply-reference` — local path to `qnorm_reference.npz` saved in §3.1.1 or downloaded from [s3://genalm/expr/datasets/qnorm_references/](s3://genalm/expr/datasets/qnorm_references/).
 - `--filemappings_paths` — the `file_mappings.csv` for the new samples. Use the same assembly and expression units and supply a finite value for each versioned gene ID in the archive.
 - `--tpm-col` — the column with paths to expression tables.
 
