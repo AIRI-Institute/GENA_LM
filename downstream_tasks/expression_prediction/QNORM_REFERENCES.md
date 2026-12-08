@@ -6,7 +6,7 @@ The quantile normalization references are stored at [s3://genalm/expr/datasets/q
 |---|---|---|---|---|---|---|---:|
 | `atac/hg19/1` | ATAC-seq | hg19 | `ATACseq_human_fetal_CATlas_biophysinf` | — | 24 per-chromosome curves | 2026-04-09 | 650 |
 | `atac/hg38/1` | ATAC-seq | hg38 | `ATACseq_Egor_cell_lines_human`, `ATACseq_Egor_cell_lines_part_2_human` | `ATACseq_human_encode_cell_lines_biophysinf` | 25 per-chromosome curves per strand | 2026-09-24 | 1 |
-| `atac/hg38/2` | ATAC-seq | hg38 | `ATACseq_Egor_Human`, `Lai_et_al_ATAC_minja` | — | 17 of the 25 original per-chromosome curves are preserved | 2025-11-08 | 1.5 |
+| `atac/hg38/2` | ATAC-seq | hg38 | `ATACseq_Egor_Human`, `Lai_et_al_ATAC_minja` | — | 25 per-chromosome curves | 2025-11-08 | 1.5 |
 | `atac/hg38/3` | ATAC-seq | hg38 | `ATACseq_human_encode_biophysinf`, `ATACseq_human_brain_CATlas_biophysinf`, `ATACseq_human_neocortex_CATlas_biophysinf` | — | 25 per-chromosome curves | 2026-03-21 | 1 |
 | `atac/mm9/1` | ATAC-seq | mm9 | `ATACseq_mouse_tissue_CATlas_biophysinf` | — | 22 per-chromosome curves | 2026-04-09 | 1 |
 | `atac/mm10/1` | ATAC-seq | mm10 | `ATACseq_mouse_encode_biophysinf`, `ATACseq_mouse_wmb_CATlas_biophysinf`, `ATACseq_mouse_neocortex_CATlas_biophysinf` | — | 22 per-chromosome curves | 2026-03-22 | 20 |
