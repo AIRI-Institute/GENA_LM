@@ -154,6 +154,8 @@ Note that we have recommended genomes for many species [here](https://github.com
 
 ## 3. Qnorm
 
+Different experiments arrive on different scales: different sequencing depth, different protocol, different lab. Without aligning them the model learns to tell protocols apart rather than biology. Qnorm brings all tracks to a common distribution.
+
 Choose the command based on your data type and whether you have a saved reference.
 
 Run the commands from `$EP/datasets/src/`. The local reference catalog is `../data/qnorm_references/`.
