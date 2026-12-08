@@ -200,6 +200,8 @@ Pass all input mappings after a single `--filemappings_paths` flag. To rebuild j
 - Raw and normalized matrices `file_mappings_tpms.csv` and `file_mappings_tpms_qnorm.csv` beside the first input mapping.
 - `qnorm_reference.npz` and `manifest.txt` in the next numbered folder under `rna/<genome>/`.
 
+Upload the reference files to [s3://genalm/expr/datasets/qnorm_references/](s3://genalm/expr/datasets/qnorm_references/) and add a row to the [Qnorm reference catalog](QNORM_REFERENCES.md).
+
 #### 3.1.2. Apply a saved single-assembly reference
 
 **What do I need?**
@@ -240,6 +242,8 @@ python qref_norm.py ../data/multispecies/file_mappings.csv --tpm-col tpm --suffi
 
 - Normalized tables and `file_mappings_qref.csv` with their paths. Zero values are preserved.
 - `file_mappings_qref_ref.npy` for new samples and a reference copy in `file_mappings_qref_ref.csv`.
+
+Upload the reference files to [s3://genalm/expr/datasets/qnorm_references/](s3://genalm/expr/datasets/qnorm_references/) and add a row to the [Qnorm reference catalog](QNORM_REFERENCES.md).
 
 #### 3.1.4. Apply a saved reference without a common annotation
 
@@ -292,6 +296,8 @@ python qnorm_bw.py \
 - Normalized bigWigs and the `--out-table` with a `qnorm_bw` column.
 - A `qnorm_ref_<chrom>.tsv.gz` for each chromosome beside the `--input` table.
 
+Upload the reference files to [s3://genalm/expr/datasets/qnorm_references/](s3://genalm/expr/datasets/qnorm_references/) and add a row to the [Qnorm reference catalog](QNORM_REFERENCES.md).
+
 #### 3.2.2. Apply saved per-chromosome curves
 
 **What do I need?**
@@ -341,6 +347,8 @@ python qnorm_bw_global_reference.py \
 
 - Normalized bigWigs and the `--out-table` with a `qnorm_bw` column.
 - `qnorm_ref_global.tsv.gz` beside the `--input` table.
+
+Upload the reference files to [s3://genalm/expr/datasets/qnorm_references/](s3://genalm/expr/datasets/qnorm_references/) and add a row to the [Qnorm reference catalog](QNORM_REFERENCES.md).
 
 #### 3.2.4. Apply a saved global reference
 
