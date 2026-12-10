@@ -17,6 +17,7 @@ The quantile normalization references are stored at [s3://genalm/expr/datasets/q
 | `dnase/hg38/2` | DNase-seq | hg38 | `DNaseseq_human_encode_biophysinf` | — | 24 per-chromosome curves from the earlier single-dataset run | 2026-04-19 | 17 |
 | `rna/hg38/1` | TPM | hg38 | `CellxGene_human` | — | One reference in CSV and NPY formats | 2026-01-09 | N/A |
 | `rna/hg38/2` | TPM | hg38 | Borzoi human and full GRCh38 TPM, including `Expression_dataset_v1` | `recount3_gtex_median` (55 samples), `RNAseq_homebrew` (16 samples) | `qnorm_reference.npz` reconstructed from 855 unique samples | 2026-05-21 | N/A |
+| `rna/hg38/3` | TPM | hg38 | `GSE154778` (8 pseudobulks), `GSE155698` (20 pseudobulks) (small batch for single-cell hg38 data, could be rebuild if needed) | — | `qnorm_reference.npz` for 26,821 genes | 2026-12-08 | N/A |
 | `rna/mm10/1` | TPM | mm10 | `CellxGene_mouse` | — | One reference in CSV and NPY formats | 2026-01-09 | N/A |
 | `rna/mm10/2` | TPM | mm10 | Borzoi mouse and full mm10 TPM | — | `qnorm_reference.npz` reconstructed from 251 samples | 2026-08-06 | N/A |
 | `rna/GRCm39/1` | CPM | GRCm39 (mm39) | `snRNA_MAT_artem`, `snRNA_Plant_artem` | — | `qnorm_reference.npz` reconstructed from 19 samples | 2026-06-01 | N/A |
