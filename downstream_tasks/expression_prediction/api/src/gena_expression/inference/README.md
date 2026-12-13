@@ -75,9 +75,9 @@ With multiple GPUs, each member entry records its `forward_device`.
 
 | Argument | Meaning |
 | --- | --- |
-| `preprocessing_workers: int` | Number of CPU workers. `0` runs preprocessing synchronously. Values must be non-negative. |
+| `preprocessing_workers: int \| None` | With `None`, multi-GPU inference uses up to two CPU threads per GPU, limited by available CPUs. Local inference stays synchronous. Use `0` to disable workers or a positive count to select a backend explicitly. |
 | `preprocessing_backend` | `"process"` creates spawned process workers that reload tokenizers from their paths; `"thread"` uses thread workers sharing the configured centered tokenizer. |
-| `prefetch_batches: int` | Number of future CPU batches prepared while the current batch runs. `0` disables look-ahead; values must be non-negative. |
+| `prefetch_batches: int \| None` | Number of additional batches to prepare. The default uses the worker count on multiple GPUs and one batch locally. Zero disables look-ahead. |
 | `show_progress: bool` | Enable `tqdm` progress for multi-item stages. |
 
 Process preprocessing requires reloadable tokenizer `name_or_path` values, or
@@ -132,7 +132,7 @@ Public methods:
 | `sequence` | `AnnotatedSequence` or a plain string. Plain strings are wrapped without features, so a named center such as `"tss"` cannot resolve unless the sequence is annotated. |
 | `center` | Integer local coordinate; `Feature` midpoint; `"middle"`/`"midpoint"`; or a named feature resolved by `AnnotatedSequence.resolve_center()`. |
 | `strand` | Exact `"-"` switches to the reverse-oriented tokenization branch. Use `"+"` or `"-"`. |
-| `return_offsets` | Forwarded as `return_offsets_mapping` to both tokenizer calls. The fallback when offsets are absent uses one-base placeholder spans. |
+| `return_offsets` | False returns identical input IDs and attention mask with an empty token list. With offsets enabled, token dictionaries are built on first access to `.tokens`. |
 
 The method:
 
@@ -140,7 +140,7 @@ The method:
    tokens;
 2. tokenizes the downstream side and keeps enough tokens to fill the remaining
    DNA budget;
-3. reverses record order for minus-strand processing;
+3. keeps upstream-to-downstream model order on both strands, with descending local coordinates on the minus strand;
 4. assigns sequence-local `start`, `end`, `center`, `input_position`,
    `feature_names`, and source name to each token row;
 5. adds CLS and SEP IDs outside the DNA token records.
@@ -247,7 +247,7 @@ SequenceModel.load(
 | Argument | Purpose |
 | --- | --- |
 | `model_cls` | `"path/to/model.py::ClassName"` or `"package.module::ClassName"`. The separator `::` is required. |
-| `checkpoint` | `.tensors` loads with `safetensors.torch.load_file`; any other suffix loads through `torch.load(..., weights_only=True)`. |
+| `checkpoint` | `.safetensors` and `.tensors` load with `safetensors.torch.load_file`; any other suffix loads through `torch.load(..., weights_only=True)`. |
 | `config` | Hydra config file. The code composes its file name from its parent directory and instantiates `experiment_config["model_kwargs"]`. |
 | `dna_tokenizer`, `description_tokenizer` | Paths/names passed to `AutoTokenizer.from_pretrained()`. The description tokenizer is loaded with left padding. |
 | `description_formatter` | Per-model formatter specification. `None` uses the current `Condition` runtime formatter, then falls back to `make_description_from_json` on the dataset class selected by `config`. |
@@ -306,6 +306,15 @@ batches per selected GPU across all workers. Predictions are assembled by
 planned batch and row IDs and returned in input order. `prefetch_batches`
 controls CPU preprocessing look-ahead separately.
 
+For sustained throughput, choose a forward batch that fits on one GPU and
+provide enough rows for multiple batches per replica. On the 80 GB A100 test
+system, start with `max_records_per_forward=16` for full-length sequences.
+The default cap stays at eight rows. Use `return_tokens=False` for scalar or
+logit-only work. With metadata enabled, reading tracks for the first time also
+builds the token dictionaries. Returned logits exclude batch padding.
+
+If an input fails during preprocessing, already submitted forwards drain before
+the error reaches the caller. The same pool can process the next request.
 Use the context manager or `model.close()` to release all replicas. If a
 worker fails, load a fresh model before retrying. A model
 loaded with a CUDA list exposes its devices in `model.provenance["devices"]`.
@@ -339,8 +348,8 @@ their member rows or pairs. Explicit limits and serial grouping still apply.
 | `make_description(condition)` | Return strings unchanged; render structured descriptions with the model's snapshotted formatter. |
 | `make_description_from_json(meta)` | Render one metadata mapping with the model's formatter. |
 | `tokenize_description(condition)` | Tokenize without padding, with truncation to `desc_max_seq_len`, returning description text plus `desc_input_ids` and `desc_attention_mask`. | Batch execution and description caching. |
-| `tokenize_sequence(sequence, center="tss", strand="+")` | Delegate to the configured `CenteredTokenizer`. | `predict_sequence()` and preprocessing paths. |
-| `clear_cuda_cache()` | Static helper that clears the local CUDA cache when CUDA is available. In-process batch prediction calls it in `finally`. Multi-GPU worker lifetime is controlled by `close()`. |
+| `tokenize_sequence(sequence, center="tss", strand="+", return_offsets=True)` | Delegate to the configured `CenteredTokenizer`. | `predict_sequence()` and preprocessing paths. |
+| `clear_cuda_cache()` | Static helper that clears the local CUDA cache when CUDA is available. Local CUDA inference reclaims unused cache at `close()` or context exit. Multi-GPU workers release allocations on shutdown. |
 
 ### `predict_sequence(...)`
 
@@ -373,10 +382,10 @@ predict_multiple_sequences(
     center="tss",
     strand="+",
     grouping="no_grouping",
-    preprocessing_workers=0,
+    preprocessing_workers=None,
     preprocessing_backend="process",
     max_records_per_forward=None,
-    prefetch_batches=1,
+    prefetch_batches=None,
     show_progress=True,
     return_tokens=True,
     retention=None,
@@ -429,11 +438,11 @@ predict_multiple_pairs(
     center="tss",
     grouping="no_grouping",
     pair_execution="separate",
-    preprocessing_workers=0,
+    preprocessing_workers=None,
     preprocessing_backend="process",
     max_records_per_forward=None,
     max_pairs_per_forward=None,
-    prefetch_batches=1,
+    prefetch_batches=None,
     show_progress=True,
     retention=None,
 ) -> list[PairPrediction]
@@ -561,7 +570,7 @@ Exported from `gena_expression.inference`:
 `PreprocessingBackend`; these are used in annotations but are not exported by
 `inference.__init__`.
 
-`_ForwardBatch` and names beginning with `_process_worker_` or `_thread_worker_`
+`_ForwardBatch` and names beginning with `_process_worker_`
 are internal. Process workers reconstruct compact `AnnotatedSequence`/`Feature`
 payloads and reload tokenizers. GPU replicas use spawned workers in
 `workers.py` with their own resident model instances.

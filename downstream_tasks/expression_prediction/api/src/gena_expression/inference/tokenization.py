@@ -2,23 +2,56 @@
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass
-from typing import Any
+from functools import partial
+from typing import Any, Mapping
 
-from ..sequences import AnnotatedSequence, Feature
+from ..sequences import AnnotatedSequence, Feature, SequencePair
+
+
+def _pair_center_or_variant(pair: SequencePair, center: int | str | Feature) -> int | str | Feature:
+    """Use a variant anchor only when both sequences lack the default TSS."""
+    if not isinstance(center, str) or center in {"middle", "midpoint"}:
+        return center
+    if center == "tss" and all(seq.feature("tss", required=False) is None for seq in (pair.ref, pair.alt)):
+        if all(pair.variant_features()):
+            return "variant"
+    pair.ref.resolve_center(center)
+    pair.alt.resolve_center(center)
+    return center
+
+
+class _TokenRecords:
+    """Dataclass descriptor that expands native encodings to a list once, on demand."""
+
+    def __get__(self, instance, owner=None):
+        if instance is None:
+            # There is no default for the dataclass constructor argument.
+            raise AttributeError("tokens")
+        rows = instance.__dict__["tokens"]
+        if callable(rows):
+            rows = rows()
+            instance.__dict__["tokens"] = rows
+        return rows
+
+    def __set__(self, instance, value):
+        instance.__dict__["tokens"] = value
 
 
 @dataclass
 class TokenizedSequence:
-    """DNA tokens plus token-to-sequence coordinate records."""
+    """DNA model inputs. Reading tokens materializes the public list of coordinate records."""
 
     input_ids: Any
     attention_mask: Any
-    tokens: list[dict[str, Any]]
+    tokens: list[dict[str, Any]] = _TokenRecords()
     source: AnnotatedSequence
     center: int
     strand: str = "+"
+
+    def __getstate__(self):
+        # Keep pickles self-contained without serializing the tokenizer.
+        return {**vars(self), "tokens": self.tokens}
 
     def as_model_inputs(self) -> dict[str, Any]:
         """Return tensors using the model's expected DNA input names."""
@@ -64,10 +97,12 @@ class CenteredTokenizer:
         self.dna_max_seq_tokens = self.dna_max_seq_len - 2
         self.token_len_for_fetch = int(token_len_for_fetch)
         self.num_before = int(num_before)
+        if not 0 <= self.num_before <= self.dna_max_seq_tokens or self.token_len_for_fetch <= 0:
+            raise ValueError("Invalid upstream token budget or fetch length.")
         self.cls_id = dna_tokenizer.cls_token_id if cls_id is None else cls_id
         self.sep_id = dna_tokenizer.sep_token_id if sep_id is None else sep_id
         self.pad_id = dna_tokenizer.pad_token_id if pad_id is None else pad_id
-        self.logger = logging.getLogger(__name__)
+        self._labels: dict[int, str] = {}
 
     @staticmethod
     def reverse_complement(sequence: str) -> str:
@@ -76,36 +111,54 @@ class CenteredTokenizer:
         complement = str.maketrans("ACGTN", "TGCAN")
         return sequence.translate(complement)[::-1]
 
-    def _records_from_encoded(
-        self,
-        input_ids: list[int],
-        offsets: list[tuple[int, int]],
-        genomic_side: str,
-    ) -> list[dict[str, Any]]:
-        """Convert tokenizer offsets into track-compatible token records."""
+    def _encode_sides(self, sides: list[str], offsets: bool):
+        """Encode both halves in one native call, releasing the GIL across rows."""
+        backend = getattr(self.dna_tokenizer, "backend_tokenizer", None)
+        if backend is not None and backend.padding is None and backend.truncation is None:
+            encode = backend.encode_batch if offsets else getattr(backend, "encode_batch_fast", backend.encode_batch)
+            for encoded in encode(sides, add_special_tokens=True):
+                yield encoded.ids[1:-1], encoded
+        else:
+            for side in sides:
+                encoded = self.dna_tokenizer.encode_plus(side, return_offsets_mapping=offsets)
+                yield encoded["input_ids"][1:-1], encoded
 
-        records: list[dict[str, Any]] = []
-        for idx, (start_i, end_i) in enumerate(offsets):
-            token_id = int(input_ids[idx])
+    def _records(self, source: AnnotatedSequence, anchor: int, strand: str, parts) -> list[dict[str, Any]]:
+        """Convert selected offsets to local coordinates without reordering model inputs."""
+        direction = 1 if strand == "+" else -1
+        rows = []
+        for before, ids, encoded, start in parts:
+            offsets = encoded["offset_mapping"] if isinstance(encoded, Mapping) else encoded.offsets
+            # Offset zero belongs to CLS. A gap spans from the preceding end
+            # even if that preceding token fell outside the selected window.
+            lengths = []
+            for j, token_id in enumerate(ids, start + 1):
+                begin, end = offsets[j]
+                if token_id == 5:
+                    begin = offsets[j - 1][1]
+                lengths.append(end - begin)
 
-            # This mirrors the attached CoverageTrackScorer. Some DNA tokenizers
-            # use continuation-like tokens where offset start is not enough to
-            # recover the token span length.
-            if token_id == 5:
-                previous_end = int(offsets[idx - 1][1]) if idx > 0 else 0
-                length = int(end_i) - previous_end
-            else:
-                length = int(end_i) - int(start_i)
-
-            records.append(
-                {
+            left = before == (direction > 0)
+            cursor = anchor - direction * sum(lengths) if before else anchor
+            for token_id, length in zip(ids, lengths, strict=True):
+                if token_id not in self._labels:
+                    self._labels[token_id] = self.dna_tokenizer.decode([token_id])
+                lo = cursor if direction > 0 else cursor - length
+                hi = lo + length
+                rows.append({
                     "token_id": token_id,
-                    "token": self.dna_tokenizer.decode([token_id]),
-                    "length": int(length),
-                    "genomic_side": genomic_side,
-                }
-            )
-        return records
+                    "token": self._labels[token_id],
+                    "length": length,
+                    "genomic_side": "left" if left else "right",
+                    "input_position": len(rows) + 1,
+                    "start": lo,
+                    "end": hi,
+                    "center": (lo + hi) / 2,
+                    "feature_names": [f.name for f in source.features_overlapping(lo, hi)] if source.features else [],
+                    "source": source.name,
+                })
+                cursor += direction * length
+        return rows
 
     @staticmethod
     def _to_tensor(values: list[int]):
@@ -142,88 +195,40 @@ class CenteredTokenizer:
         strand: str = "+",
         return_offsets: bool = True,
     ) -> TokenizedSequence:
-        """Tokenize a DNA sequence while preserving token coordinate spans.
+        """Keep model order on both strands. With offsets disabled, return IDs and mask only."""
 
-        The model token order and selection behavior are copied from the
-        attached benchmark/scorer code: keep ``num_before`` upstream tokens,
-        then fill the remaining token budget downstream, with CLS/SEP added
-        outside those DNA tokens.
-        """
+        import torch
 
+        if strand not in {"+", "-"}:
+            raise ValueError("strand must be '+' or '-'.")
         source = self._as_annotated(sequence)
-        sequence_text = source.sequence.upper()
-        reverse = strand == "-"
-        center_index = self._resolve_center(source, center)
-        records: list[dict[str, Any]] = []
-
-        if self.num_before > 0:
-            fetch_len = self.num_before * self.token_len_for_fetch
-            if not reverse:
-                upstream_seq = sequence_text[max(0, center_index - fetch_len) : center_index]
-                genomic_side = "left"
-            else:
-                upstream_seq = sequence_text[center_index : min(len(sequence_text), center_index + fetch_len)]
-                upstream_seq = self.reverse_complement(upstream_seq)
-                genomic_side = "right"
-
-            encoded = self.dna_tokenizer.encode_plus(
-                upstream_seq,
-                return_offsets_mapping=return_offsets,
-            )
-            upstream_ids = encoded["input_ids"][1:-1]
-            upstream_offsets = encoded.get("offset_mapping", [(0, 1)] * len(upstream_ids))[1:-1]
-
-            selected_ids = upstream_ids[-self.num_before :]
-            selected_offsets = upstream_offsets[-self.num_before :]
-            records.extend(self._records_from_encoded(selected_ids, selected_offsets, genomic_side=genomic_side))
-
-        if not reverse:
-            downstream_seq = sequence_text[center_index:]
-            genomic_side = "right"
+        anchor = self._resolve_center(source, center)
+        if not 0 <= anchor <= len(source):
+            raise ValueError(f"Center {anchor} is outside sequence of length {len(source)}.")
+        text = source.sequence.upper()
+        fetch = self.num_before * self.token_len_for_fetch
+        if strand == "-":
+            upstream = self.reverse_complement(text[anchor : anchor + fetch])
+            downstream = self.reverse_complement(text[:anchor])
         else:
-            downstream_seq = sequence_text[:center_index]
-            downstream_seq = self.reverse_complement(downstream_seq)
-            genomic_side = "left"
+            upstream = text[max(0, anchor - fetch) : anchor]
+            downstream = text[anchor:]
 
-        encoded = self.dna_tokenizer.encode_plus(
-            downstream_seq,
-            return_offsets_mapping=return_offsets,
-        )
-        downstream_ids = encoded["input_ids"][1:-1]
-        downstream_offsets = encoded.get("offset_mapping", [(0, 1)] * len(downstream_ids))[1:-1]
-        downstream_limit = self.dna_max_seq_tokens - self.num_before
-        selected_ids = downstream_ids[:downstream_limit]
-        selected_offsets = downstream_offsets[:downstream_limit]
-        records.extend(self._records_from_encoded(selected_ids, selected_offsets, genomic_side=genomic_side))
+        sides = [upstream, downstream] if self.num_before else [downstream]
+        ids = [self.cls_id]
+        parts = []
+        for i, (side_ids, encoded) in enumerate(self._encode_sides(sides, return_offsets)):
+            before = len(sides) == 2 and i == 0
+            start = max(0, len(side_ids) - self.num_before) if before else 0
+            stop = len(side_ids) if before else self.dna_max_seq_tokens - self.num_before
+            selected = side_ids[start:stop]
+            ids.extend(selected)
+            if return_offsets:
+                parts.append((before, selected, encoded, start))
 
-        if reverse:
-            records.reverse()
-
-        if not records:
+        if len(ids) == 1:
             raise ValueError("Tokenization produced no DNA tokens.")
-
-        left_length = sum(record["length"] for record in records if record["genomic_side"] == "left")
-        current = center_index - left_length
-        for input_position, record in enumerate(records, start=1):
-            length = int(record["length"])
-            record["input_position"] = input_position
-            record["start"] = int(current)
-            record["end"] = int(current + length)
-            record["center"] = float(current + length / 2)
-            record["feature_names"] = [
-                feature.name
-                for feature in source.features_overlapping(int(current), int(current + length))
-            ]
-            record["source"] = source.name
-            current += length
-
-        input_ids = [self.cls_id] + [record["token_id"] for record in records] + [self.sep_id]
-        attention_mask = [1] * len(input_ids)
-        return TokenizedSequence(
-            input_ids=self._to_tensor(input_ids),
-            attention_mask=self._to_tensor(attention_mask),
-            tokens=records,
-            source=source,
-            center=center_index,
-            strand=strand,
-        )
+        records = partial(self._records, source, anchor, strand, parts) if return_offsets else []
+        ids.append(self.sep_id)
+        input_ids = self._to_tensor(ids)
+        return TokenizedSequence(input_ids, torch.ones_like(input_ids), records, source, anchor, strand)

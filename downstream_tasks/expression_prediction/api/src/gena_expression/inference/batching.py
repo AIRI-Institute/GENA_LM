@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import threading
 from dataclasses import dataclass
 from typing import Any, Iterable, Literal, Mapping
 
@@ -13,7 +12,6 @@ from .tokenization import CenteredTokenizer
 _PROCESS_WORKER_TOKENIZER = None
 _PROCESS_WORKER_DESC_TOKENIZER = None
 _PROCESS_WORKER_DESC_MAX_SEQ_LEN = None
-_THREAD_WORKER_STATE = threading.local()
 
 GroupingMode = Literal["serial", "no_grouping", "condition", "sequence", "auto"]
 PairExecutionMode = Literal["joint", "separate"]
@@ -79,14 +77,6 @@ def _process_worker_init(
     _PROCESS_WORKER_DESC_MAX_SEQ_LEN = int(description_tokenizer_config["desc_max_seq_len"])
 
 
-def _thread_worker_init(
-    centered_tokenizer: CenteredTokenizer,
-) -> None:
-    """Initialize thread-local sequence preprocessing state."""
-
-    _THREAD_WORKER_STATE.centered_tokenizer = centered_tokenizer
-
-
 def _process_worker_tokenize_sequence(task: Mapping[str, Any]) -> dict[str, Any]:
     """Tokenize one compact DNA task and return a serialization-friendly payload."""
 
@@ -101,6 +91,7 @@ def _process_worker_tokenize_sequence(task: Mapping[str, Any]) -> dict[str, Any]
         source,
         center=int(task["center"]),
         strand=str(task["strand"]),
+        return_offsets=task["return_offsets"],
     )
     return {
         "input_ids": tokenized.input_ids.tolist(),

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Mapping, Protocol
 
 from .plasmid import PlasmidRecord, PrimerTails
 from ..sequences import AnnotatedSequence, Feature, SequencePair
@@ -54,16 +54,21 @@ class GenomeContext:
         else:
             center = int(variant.metadata.get(str(self.center), variant.pos))
 
+        if self.strand not in {"+", "-"}:
+            raise ValueError("strand must be '+' or '-'.")
         start = int(center) - self.length // 2
+        local_variant_start = variant.pos - start
+        if local_variant_start < 0 or local_variant_start + len(variant.ref) > self.length:
+            raise ValueError("Variant lies outside the requested genome context.")
+        # Variant coordinates and alleles refer to the forward genome.
         ref = genome.sequence(
             variant.chrom,
             start,
             start + self.length,
-            strand=self.strand,
+            strand="+",
             include_features=self.include_features,
             name=name or variant.id or "reference",
         )
-        local_variant_start = variant.pos - start
         ref = ref.add_feature(
             "variant",
             local_variant_start,
@@ -73,6 +78,9 @@ class GenomeContext:
             metadata=variant.to_dict(),
         )
         alt = variant.apply_to(ref, offset=local_variant_start)
+        if self.strand == "-":
+            ref = ref.reverse_complement()
+            alt = alt.reverse_complement()
         pair = SequencePair(
             ref=ref,
             alt=alt,

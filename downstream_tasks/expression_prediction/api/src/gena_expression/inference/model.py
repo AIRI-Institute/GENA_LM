@@ -37,7 +37,6 @@ from .batching import (
     _process_worker_tokenize_description,
     _process_worker_tokenize_sequence,
     _progress,
-    _thread_worker_init,
 )
 from .description import get_configured_description_formatter
 from .outputs import (
@@ -48,7 +47,7 @@ from .outputs import (
     _simple_value,
 )
 from .pooling import _PooledLogits, _expand_condition_rows
-from .tokenization import CenteredTokenizer, TokenizedSequence
+from .tokenization import CenteredTokenizer, TokenizedSequence, _pair_center_or_variant
 from .workers import _CudaWorkerPool, _ModelLoadSpec, _cuda_devices
 
 
@@ -150,7 +149,7 @@ def _load_model_runtime(spec: _ModelLoadSpec) -> tuple[Any, dict[str, Any]]:
         model = model.to(dtype=torch.float32)
 
     checkpoint_path = spec.checkpoint
-    if checkpoint_path.suffix == ".tensors":
+    if checkpoint_path.suffix in {".tensors", ".safetensors"}:
         state_dict = load_file(str(checkpoint_path), device="cpu")
     else:
         state_dict = torch.load(
@@ -363,10 +362,13 @@ class SequenceModel:
         self.close()
 
     def close(self) -> None:
-        """Release worker replicas created for a multi-GPU device list."""
+        """Release worker replicas or reclaim unused CUDA cache once at session end."""
 
         if self._worker_pool is not None:
             self._worker_pool.close()
+        elif str(self.device).startswith("cuda") and getattr(self, "_cuda_cache_dirty", False):
+            self.clear_cuda_cache()
+            self._cuda_cache_dirty = False
 
     @property
     def _batch_device(self):
@@ -452,10 +454,11 @@ class SequenceModel:
         *,
         center: int | str | Feature = "tss",
         strand: str = "+",
+        return_offsets: bool = True,
     ) -> TokenizedSequence:
-        """Tokenize a sequence around a biological center."""
+        """Tokenize a sequence around a biological center, optionally omitting token records."""
 
-        return self.centered_tokenizer.tokenize(sequence, center=center, strand=strand)
+        return self.centered_tokenizer.tokenize(sequence, center=center, strand=strand, return_offsets=return_offsets)
 
     def _stack_tokenized_dna(self, tokenized_sequences: Sequence[TokenizedSequence]):
         """Pad tokenized DNA rows to one length and move them to the model device."""
@@ -566,11 +569,7 @@ class SequenceModel:
         if backend == "thread":
             from concurrent.futures import ThreadPoolExecutor
 
-            with ThreadPoolExecutor(
-                max_workers=int(workers),
-                initializer=_thread_worker_init,
-                initargs=(self.centered_tokenizer,),
-            ) as executor:
+            with ThreadPoolExecutor(max_workers=workers) as executor:
                 yield executor
             return
 
@@ -700,6 +699,7 @@ class SequenceModel:
     def _sequence_process_payload(
         self,
         task: tuple[AnnotatedSequence | str, int | str | Feature, str],
+        return_offsets: bool,
     ) -> tuple[dict[str, Any], AnnotatedSequence]:
         """Return a compact process task plus the original parent-side source."""
 
@@ -722,6 +722,7 @@ class SequenceModel:
                 "sequence": source.sequence,
                 "name": source.name,
                 "features": features,
+                "return_offsets": return_offsets,
                 "center": center_index,
                 "strand": strand,
             },
@@ -767,6 +768,7 @@ class SequenceModel:
         preprocessing_executor: Any | None = None,
         show_progress: bool = False,
         progress_description: str = "Tokenizing DNA",
+        return_offsets: bool = True,
     ) -> list[TokenizedSequence]:
         """Tokenize unique DNA tasks and restore the original row order."""
 
@@ -787,11 +789,11 @@ class SequenceModel:
             """Tokenize one normalized sequence task."""
 
             sequence, center, strand = task
-            return self.tokenize_sequence(sequence, center=center, strand=strand)
+            return self.tokenize_sequence(sequence, center=center, strand=strand, return_offsets=return_offsets)
 
         self.logger.info("%s: %d unique sequence(s)", progress_description, len(unique_tasks))
         if preprocessing_backend == "process" and preprocessing_workers > 0 and len(unique_tasks) >= 2:
-            process_tasks = [self._sequence_process_payload(task) for task in unique_tasks]
+            process_tasks = [self._sequence_process_payload(task, return_offsets) for task in unique_tasks]
             raw_payloads = self._map_preprocessing(
                 _process_worker_tokenize_sequence,
                 [payload for payload, _ in process_tasks],
@@ -1041,7 +1043,9 @@ class SequenceModel:
 
         condition_obj = self._as_condition(condition)
         prediction_retention = retention_policy_for(retention).prediction
-        tokenized = self.tokenize_sequence(sequence, center=center, strand=strand)
+        tokenized = self.tokenize_sequence(
+            sequence, center=center, strand=strand, return_offsets=return_tokens and prediction_retention.tokens,
+        )
         return self._predict_tokenized_sequence(
             tokenized,
             condition_obj,
@@ -1087,6 +1091,7 @@ class SequenceModel:
                     preprocessing_executor=preprocessing_executor,
                     show_progress=show_progress,
                     progress_description=dna_stage,
+                    return_offsets=return_tokens and retention.tokens,
                 )
             )
         else:
@@ -1203,20 +1208,28 @@ class SequenceModel:
             elif not paired_rows and max_records_per_forward is None:
                 max_records_per_forward = min(8, (len(tokenized_list) + device_count - 1) // device_count)
 
+        # A formatter may be stateful. Reuse exactly the text we grouped by.
+        rendered: dict[int, str] = {}
+        descriptions = []
+        for condition in condition_list:
+            if id(condition) not in rendered:
+                rendered[id(condition)] = self._grouping_key_for_condition(condition)
+            descriptions.append(rendered[id(condition)])
+
         pair_condition_groups: dict[str, list[int]] = {}
         if paired_rows:
             for pair_idx in range(len(condition_list) // 2):
                 ref_idx = 2 * pair_idx
                 alt_idx = ref_idx + 1
-                ref_key = self._grouping_key_for_condition(condition_list[ref_idx])
-                alt_key = self._grouping_key_for_condition(condition_list[alt_idx])
+                ref_key = descriptions[ref_idx]
+                alt_key = descriptions[alt_idx]
                 if ref_key != alt_key:
                     raise ValueError("Reference and alternative rows in a pair must use the same condition.")
                 pair_condition_groups.setdefault(ref_key, []).append(pair_idx)
 
         condition_groups: dict[str, list[int]] = {}
-        for idx, condition in enumerate(condition_list):
-            condition_groups.setdefault(self._grouping_key_for_condition(condition), []).append(idx)
+        for idx, description in enumerate(descriptions):
+            condition_groups.setdefault(description, []).append(idx)
 
         sequence_groups: dict[tuple[int, ...], list[int]] = {}
         if grouping in {"sequence", "auto"} and not paired_rows:
@@ -1354,6 +1367,9 @@ class SequenceModel:
             provenance: Mapping[str, Any] | None,
         ) -> Prediction:
             expression = self._expression_from_logits(row_logits)
+            if not retention.logits and retention.outputs == "full":
+                # A scalar view would keep the entire batch's storage alive.
+                expression = expression.clone()
             retained_outputs = (
                 {
                     "expression": expression,
@@ -1390,6 +1406,8 @@ class SequenceModel:
                 tokenized = tokenized_list[idx]
                 assert tokenized is not None
                 row_logits = logits[row_pos : row_pos + 1]
+                if hasattr(row_logits, "shape"):
+                    row_logits = row_logits[:, :tokenized.input_ids.numel()]
                 row = expanded_rows[idx] if expanded_rows is not None else None
                 logical_index = row.logical_index if row is not None else idx
                 condition = logical_conditions[logical_index]
@@ -1468,6 +1486,8 @@ class SequenceModel:
                     else prediction
                 )
 
+        return_offsets = return_tokens and retention.tokens
+
         def prefetched_batches():
             """Yield batches while the selected CPU backend prepares future work."""
 
@@ -1489,15 +1509,16 @@ class SequenceModel:
                                     task[0],
                                     center=task[1],
                                     strand=task[2],
+                                    return_offsets=return_offsets,
                                 )
                             tokenized_list[idx] = sequence_by_key[sequence_key]
                         tokenized = tokenized_list[idx]
                         assert tokenized is not None
                         tokenized_batch.append(tokenized)
 
-                        desc_key = self._grouping_key_for_condition(condition_list[idx])
+                        desc_key = descriptions[idx]
                         if desc_key not in encoded_by_key:
-                            encoded_by_key[desc_key] = self.tokenize_description(condition_list[idx])
+                            encoded_by_key[desc_key] = self.tokenize_description(Condition(condition_list[idx].name, desc_key))
                         desc_encodings.append(encoded_by_key[desc_key])
                     yield batch, tokenized_batch, desc_encodings
                 return
@@ -1524,7 +1545,7 @@ class SequenceModel:
                         sequence_future = sequence_in_flight.get(sequence_key)
                         if sequence_key not in sequence_by_key and sequence_future is None:
                             if preprocessing_backend == "process":
-                                process_payload, source = self._sequence_process_payload(task)
+                                process_payload, source = self._sequence_process_payload(task, return_offsets)
                                 sequence_future = executor.submit(
                                     _process_worker_tokenize_sequence,
                                     process_payload,
@@ -1535,20 +1556,20 @@ class SequenceModel:
                                     task[0],
                                     center=task[1],
                                     strand=task[2],
+                                    return_offsets=return_offsets,
                                 )
                             sequence_in_flight[sequence_key] = sequence_future
                     sequence_work.append((sequence_key, sequence_future, source))
 
-                    desc_key = self._grouping_key_for_condition(condition_list[idx])
+                    desc_key = descriptions[idx]
                     desc_future = None
                     if desc_key not in encoded_by_key:
                         desc_future = desc_in_flight.get(desc_key)
                         if desc_future is None:
                             if preprocessing_backend == "process":
-                                description = self.make_description(condition_list[idx])
-                                desc_future = executor.submit(_process_worker_tokenize_description, description)
+                                desc_future = executor.submit(_process_worker_tokenize_description, desc_key)
                             else:
-                                desc_future = executor.submit(self.tokenize_description, condition_list[idx])
+                                desc_future = executor.submit(self.tokenize_description, Condition(condition_list[idx].name, desc_key))
                             desc_in_flight[desc_key] = desc_future
                     description_work.append((desc_key, desc_future))
                 pending.append((batch, sequence_work, description_work))
@@ -1620,13 +1641,11 @@ class SequenceModel:
 
         progress_options = dict(total=len(batches), description=stage, enabled=show_progress, unit="batch")
         if worker_pool is None:
-            try:
-                prepared = _progress(prefetched_batches(), **progress_options)
-                for group_id, (batch, tokenized_batch, desc_encodings) in enumerate(prepared):
-                    model_output = forward_batch(batch, tokenized_batch, desc_encodings)
-                    store_predictions(group_id, batch, self._logits_to_cpu(model_output), desc_encodings)
-            finally:
-                self.clear_cuda_cache()
+            prepared = _progress(prefetched_batches(), **progress_options)
+            for group_id, (batch, tokenized_batch, desc_encodings) in enumerate(prepared):
+                self._cuda_cache_dirty = True
+                model_output = forward_batch(batch, tokenized_batch, desc_encodings)
+                store_predictions(group_id, batch, self._logits_to_cpu(model_output), desc_encodings)
         else:
             pending_descriptions = {}
 
@@ -1649,6 +1668,22 @@ class SequenceModel:
             raise RuntimeError("Inference completed with missing prediction rows.")
         return [prediction for prediction in output if prediction is not None]
 
+    def _preprocessing_options(
+        self, workers: int | None, backend: PreprocessingBackend, prefetch: int | None,
+    ) -> tuple[int, PreprocessingBackend, int]:
+        """Overlap native tokenization with replica forwards. Explicit zero stays synchronous."""
+        self._validate_preprocessing_backend(backend)
+        replicas = len(self._worker_pool.devices) if self._worker_pool is not None else 0
+        if workers is None:
+            workers = 0
+            if replicas > 1:
+                backend = "thread"
+                cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
+                workers = min(2 * replicas, cpus or 1)
+        if prefetch is None:
+            prefetch = max(1, workers) if replicas > 1 else 1
+        return workers, backend, prefetch
+
     def predict_multiple_sequences(
         self,
         sequences: AnnotatedSequence | str | Iterable[AnnotatedSequence | str],
@@ -1658,10 +1693,10 @@ class SequenceModel:
         center: int | str | Feature = "tss",
         strand: str = "+",
         grouping: GroupingMode = "no_grouping",
-        preprocessing_workers: int = 0,
+        preprocessing_workers: int | None = None,
         preprocessing_backend: PreprocessingBackend = "process",
         max_records_per_forward: int | None = None,
-        prefetch_batches: int = 1,
+        prefetch_batches: int | None = None,
         show_progress: bool = True,
         return_tokens: bool = True,
         retention: RetentionLike = None,
@@ -1677,6 +1712,9 @@ class SequenceModel:
         if not sequence_list:
             return []
         prediction_retention = retention_policy_for(retention).prediction
+        preprocessing_workers, preprocessing_backend, prefetch_batches = self._preprocessing_options(
+            preprocessing_workers, preprocessing_backend, prefetch_batches,
+        )
         with self._preprocessing_executor(
             preprocessing_backend,
             preprocessing_workers,
@@ -1730,11 +1768,11 @@ class SequenceModel:
         center: int | str | Feature = "tss",
         grouping: GroupingMode = "no_grouping",
         pair_execution: PairExecutionMode = "separate",
-        preprocessing_workers: int = 0,
+        preprocessing_workers: int | None = None,
         preprocessing_backend: PreprocessingBackend = "process",
         max_records_per_forward: int | None = None,
         max_pairs_per_forward: int | None = None,
-        prefetch_batches: int = 1,
+        prefetch_batches: int | None = None,
         show_progress: bool = True,
         retention: RetentionLike = None,
     ) -> list[PairPrediction]:
@@ -1764,11 +1802,14 @@ class SequenceModel:
                 "use 'no_grouping', 'condition', 'auto', or pair_execution='separate'."
             )
 
-        centers = [self._pair_center_or_variant(pair, center) for pair in pair_list]
+        centers = [_pair_center_or_variant(pair, center) for pair in pair_list]
         ref_tasks = [(pair.ref, pair_center, "+") for pair, pair_center in zip(pair_list, centers)]
         alt_tasks = [(pair.alt, pair_center, "+") for pair, pair_center in zip(pair_list, centers)]
 
         description_cache: dict[str, dict[str, Any]] = {}
+        preprocessing_workers, preprocessing_backend, prefetch_batches = self._preprocessing_options(
+            preprocessing_workers, preprocessing_backend, prefetch_batches,
+        )
         with self._preprocessing_executor(
             preprocessing_backend,
             preprocessing_workers,
@@ -1847,30 +1888,6 @@ class SequenceModel:
                 pair_list, condition_list, ref_predictions, alt_predictions, strict=True,
             )
         ]
-
-    @staticmethod
-    def _pair_center_or_variant(
-        pair: SequencePair,
-        center: int | str | Feature,
-    ) -> int | str | Feature:
-        """Use the requested center, with a small variant-only fallback.
-
-        The API doc defaults pair prediction to ``center="tss"``, but a common
-        variant-only context has no TSS feature. Falling back to ``variant`` in
-        that exact case makes the documented GenomeContext example usable while
-        still raising for other missing centers.
-        """
-
-        if not isinstance(center, str):
-            return center
-        try:
-            pair.ref.resolve_center(center)
-            pair.alt.resolve_center(center)
-            return center
-        except KeyError:
-            if center == "tss" and pair.ref.feature("variant", required=False) and pair.alt.feature("variant", required=False):
-                return "variant"
-            raise
 
     @staticmethod
     def _chunks(indices: Sequence[int], size: int | None):

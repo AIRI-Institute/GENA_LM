@@ -467,11 +467,11 @@ class ISM:
         chunk_size: int = 128,
         grouping: str = "no_grouping",
         pair_execution: str = "separate",
-        preprocessing_workers: int = 0,
+        preprocessing_workers: int | None = None,
         preprocessing_backend: str = "process",
         max_records_per_forward: int | None = None,
         max_pairs_per_forward: int | None = None,
-        prefetch_batches: int = 1,
+        prefetch_batches: int | None = None,
         show_progress: bool = True,
         overwrite: bool = False,
         on_error: Literal["raise", "record"] = "raise",
@@ -539,6 +539,14 @@ class ISM:
             for name in score_columns
         }
 
+        def store_scores(index: int, result: Any) -> None:
+            for name, value in self._scores_from_result(result, score_columns).items():
+                if score_values[name][index] is not None:
+                    continue
+                score_values[name][index] = value
+                if error_values[name] is not None:
+                    error_values[name][index] = None
+
         for chunk_start in iterator:
             indices = pending_indices[chunk_start : chunk_start + chunk_size]
             rows = [frame.row(index, named=True) for index in indices]
@@ -562,11 +570,7 @@ class ISM:
                         f"Interpreter returned {len(results)} results for {len(indices)} pairs."
                     )
                 for index, result in zip(indices, results):
-                    values = self._scores_from_result(result, score_columns)
-                    for name, value in values.items():
-                        score_values[name][index] = value
-                        if error_values[name] is not None:
-                            error_values[name][index] = None
+                    store_scores(index, result)
             except Exception:
                 if on_error == "raise":
                     raise
@@ -585,13 +589,11 @@ class ISM:
                             prefetch_batches=0,
                             show_progress=False,
                         )[0]
-                        values = self._scores_from_result(result, score_columns)
-                        for name, value in values.items():
-                            score_values[name][index] = value
-                            assert error_values[name] is not None
-                            error_values[name][index] = None
+                        store_scores(index, result)
                     except Exception as exc:
                         for name in score_columns:
+                            if score_values[name][index] is not None:
+                                continue
                             assert error_values[name] is not None
                             error_values[name][index] = f"{type(exc).__name__}: {exc}"
 

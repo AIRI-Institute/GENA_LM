@@ -129,35 +129,6 @@ Transforms:
 
 ## Token and fixed-window track scorers
 
-### `TokenWindowScorer`
-
-Scores raw model-token positions without using token-to-base coordinate mapping:
-
-```python
-TokenWindowScorer(
-    output="atac",
-    tokens_left=37,
-    tokens_right=37,
-    center_token="middle",
-    aggregate="sum",
-    sign="alt-ref",
-    channel=0,
-    name="token_window",
-)
-```
-
-| Argument | Current behavior |
-| --- | --- |
-| `tokens_left`, `tokens_right` | Define `[common_middle - tokens_left, common_middle + tokens_right)`, clipped to the shorter allele token length. |
-| `aggregate` | `"sum"`, `"mean"`, or `"max"` reduce each allele before subtraction; `"max_abs_delta"` computes the maximum absolute token-wise delta. |
-| `channel` | Select/average logits as described in shared arguments. |
-| `sign`, `name` | Pair sign and result name. |
-| `output` | Stored in provenance only; `score()` directly reads `prediction.ref.logits` and `prediction.alt.logits`. |
-| `center_token` | Public field but currently not consulted; `score()` always uses the common token-list midpoint. |
-
-`score()` returns a token-unit `ScoreWindow`. Logits must be retained and must be
-2-D or 3-D.
-
 ### `TrackWindowScorer`
 
 Scores a coordinate-aware track inside one sequence window:

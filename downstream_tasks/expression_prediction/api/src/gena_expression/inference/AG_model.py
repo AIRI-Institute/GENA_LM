@@ -21,7 +21,7 @@ from ..inference.outputs import (
     retain_pair_prediction,
     retain_prediction,
 )
-from ..inference.tokenization import CenteredTokenizer, TokenizedSequence
+from ..inference.tokenization import CenteredTokenizer, TokenizedSequence, _pair_center_or_variant
 from ..sequences import AnnotatedSequence, Feature, SequencePair
 
 from transformers import AutoTokenizer
@@ -483,7 +483,6 @@ class AlphaGenomeSequenceModel:
             provenance["track_metadata"] = track_metadata
         return Prediction(
             sequence=tokenized.source,
-            sequence_name=tokenized.source.name,
             condition=condition,
             logits=logits,
             outputs={"logits": logits},
@@ -503,20 +502,20 @@ class AlphaGenomeSequenceModel:
     @staticmethod
     def _validate_multiple_options(
         *,
-        preprocessing_workers: int,
+        preprocessing_workers: int | None,
         preprocessing_backend: PreprocessingBackend,
         max_records_per_forward: int | None,
-        prefetch_batches: int,
+        prefetch_batches: int | None,
     ) -> None:
         """Validate shared batch arguments accepted for API compatibility."""
 
-        if preprocessing_workers < 0:
+        if preprocessing_workers is not None and preprocessing_workers < 0:
             raise ValueError("preprocessing_workers must be non-negative.")
         if preprocessing_backend not in {"thread", "process"}:
             raise ValueError("preprocessing_backend must be 'thread' or 'process'.")
         if max_records_per_forward is not None and max_records_per_forward <= 0:
             raise ValueError("max_records_per_forward must be positive.")
-        if prefetch_batches < 0:
+        if prefetch_batches is not None and prefetch_batches < 0:
             raise ValueError("prefetch_batches must be non-negative.")
 
     def predict_sequence(
@@ -554,10 +553,10 @@ class AlphaGenomeSequenceModel:
         center: int | str | Feature = "tss",
         strand: str = "+",
         grouping: GroupingMode = "no_grouping",
-        preprocessing_workers: int = 0,
+        preprocessing_workers: int | None = None,
         preprocessing_backend: PreprocessingBackend = "process",
         max_records_per_forward: int | None = None,
-        prefetch_batches: int = 1,
+        prefetch_batches: int | None = None,
         show_progress: bool = True,
         return_tokens: bool = True,
         retention: RetentionLike = None,
@@ -636,11 +635,11 @@ class AlphaGenomeSequenceModel:
         center: int | str | Feature = "tss",
         grouping: GroupingMode = "no_grouping",
         pair_execution: PairExecutionMode = "separate",
-        preprocessing_workers: int = 0,
+        preprocessing_workers: int | None = None,
         preprocessing_backend: PreprocessingBackend = "process",
         max_records_per_forward: int | None = None,
         max_pairs_per_forward: int | None = None,
-        prefetch_batches: int = 1,
+        prefetch_batches: int | None = None,
         show_progress: bool = True,
         retention: RetentionLike = None,
     ) -> list[PairPrediction]:
@@ -683,7 +682,7 @@ class AlphaGenomeSequenceModel:
         )
         predictions = []
         for pair, row_condition in iterator:
-            pair_center = self._pair_center_or_variant(pair, center)
+            pair_center = _pair_center_or_variant(pair, center)
             ref_tokenized = self.tokenize_sequence(pair.ref, center=pair_center)
             alt_tokenized = self.tokenize_sequence(pair.alt, center=pair_center)
             ref_prediction = self._predict_tokenized(
@@ -706,25 +705,3 @@ class AlphaGenomeSequenceModel:
             )
             predictions.append(retain_pair_prediction(full_pair, prediction_retention))
         return predictions
-
-    @staticmethod
-    def _pair_center_or_variant(
-        pair: SequencePair,
-        center: int | str | Feature,
-    ) -> int | str | Feature:
-        """Match ``SequenceModel``'s TSS-to-variant fallback for pair inputs."""
-
-        if not isinstance(center, str):
-            return center
-        try:
-            pair.ref.resolve_center(center)
-            pair.alt.resolve_center(center)
-            return center
-        except KeyError:
-            if (
-                center == "tss"
-                and pair.ref.feature("variant", required=False)
-                and pair.alt.feature("variant", required=False)
-            ):
-                return "variant"
-            raise

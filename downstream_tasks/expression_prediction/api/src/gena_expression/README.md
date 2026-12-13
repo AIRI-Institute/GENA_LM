@@ -115,7 +115,7 @@ The package root re-exports the following names from `gena_expression`:
 | Tracks | `Track`, `TrackPrediction` |
 | dna | `Context`, `Genome`, `GenomeContext`, `GenomeInterval`, `GenomeRegion`, `PromoterSampler`, `SafeHarborSite`, `FeatureMatch`, `PlasmidMetadata`, `PlasmidRecord`, `PlasmidCollection`, `PlasmidContext`, `infer_table18_primer_tails` |
 | Inference | `CenteredTokenizer`, `TokenizedSequence`, `SequenceModel`, `Prediction`, `ExpressionPrediction`, `PairPrediction` |
-| Scoring | `VariantInterpreter`, `ExpressionScorer`, `ExpressionDeltaScorer`, `TokenWindowScorer`, `TrackWindowScorer`, `TrackEffectPeakScorer`, `TrackFeatureScorer`, `TrackAllFeaturesScorer`, `TrackFeatureBuilder`, `RegressionScorer`, `LinearCombinationScorer`, `ScorerSet`, `ScoreWindow`, `DisplayWindow`, `ResultIdentity`, `PredictionScoringResult`, `ScoringResult`, `PredictionReport`, `VariantReport` |
+| Scoring | `VariantInterpreter`, `ExpressionScorer`, `ExpressionDeltaScorer`, `TrackWindowScorer`, `TrackEffectPeakScorer`, `TrackFeatureScorer`, `TrackAllFeaturesScorer`, `TrackFeatureBuilder`, `RegressionScorer`, `LinearCombinationScorer`, `ScorerSet`, `ScoreWindow`, `DisplayWindow`, `ResultIdentity`, `PredictionScoringResult`, `ScoringResult`, `PredictionReport`, `VariantReport` |
 | Workflows | `ISM`, `SequenceOptimizer`, `MinOnTargetMaxOffTargetFitness`, `SequentialCrossoverMutationGenerator`, `ParallelCrossoverMutationGenerator` |
 
 Some module-level helpers and type aliases are intentionally available only from
@@ -266,7 +266,7 @@ with full retention, scores, and then compacts each returned result.
 
 ### `RetainedDataError`
 
-Raised when a method needs a field removed by retention—for example,
+Raised when a method needs a field removed by retentionвЂ”for example,
 `Prediction.track()` without retained tokens/logits or `ScoringResult.plot_*()`
 without retained predictions/tracks.
 

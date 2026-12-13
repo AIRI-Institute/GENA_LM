@@ -127,7 +127,7 @@ class CoordinateMap:
 
         if length <= 0:
             return cls(())
-        return cls((CoordinateSegment(0, length, source=source, source_start=0, source_end=length),))
+        return cls((CoordinateSegment(0, length, source=source, source_start=0, source_end=length, strand="+"),))
 
     def seq_to_source(self, position: int) -> SourceCoordinate | None:
         """Map one sequence coordinate to its source coordinate, when known."""
@@ -643,7 +643,7 @@ class AnnotatedSequence:
             left_pad + clipped.sequence + right_pad,
             name=name or self.name,
             features=features,
-            coordinate_map=clipped.coordinate_map,
+            coordinate_map=CoordinateMap(()).concat(clipped.coordinate_map, len(left_pad)),
             metadata={**dict(self.metadata), "window_center": center_pos, "window_start": start},
         )
 
@@ -726,7 +726,13 @@ class AnnotatedSequence:
             features.extend(feature.shift(start) for feature in replacement.features)
         else:
             features.append(Feature("replacement", start, start + len(replacement_sequence), type="replacement"))
-        return AnnotatedSequence(new_sequence, name=self.name, features=features, metadata=self.metadata)
+        coordinates = self.coordinate_map.slice(0, start)
+        if isinstance(replacement, AnnotatedSequence):
+            coordinates = coordinates.concat(replacement.coordinate_map, start)
+        coordinates = coordinates.concat(self.coordinate_map.slice(end, len(self)), start + len(replacement_sequence))
+        return AnnotatedSequence(
+            new_sequence, name=self.name, features=features, coordinate_map=coordinates, metadata=self.metadata,
+        )
 
     @staticmethod
     def _preserved_feature_pieces(

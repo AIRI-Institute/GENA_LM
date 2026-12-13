@@ -211,8 +211,18 @@ class _CudaWorkerPool:
             submitted: set[int] = set()
             iterator = iter(jobs)
 
+            input_error: Exception | None = None
+
             def submit() -> bool:
-                job = next(iterator, None)
+                nonlocal input_error
+                if input_error is not None:
+                    return False
+                try:
+                    job = next(iterator, None)
+                except Exception as exc:
+                    # Drain already submitted jobs before allowing another call.
+                    input_error = exc
+                    return False
                 if job is None:
                     return False
                 group_id, _ = job
@@ -236,10 +246,14 @@ class _CudaWorkerPool:
                         raise RuntimeError(f"Received unexpected CUDA forward batch {group_id}.")
                     del pending[group_id]
                     submit()
-                    yield group_id, response.device, response.result
+                    if input_error is None:
+                        yield group_id, response.device, response.result
             except BaseException:
                 self._close(force=True)
                 raise
+
+            if input_error is not None:
+                raise input_error
 
     def close(self) -> None:
         """Stop workers and reject further work. Safe to call repeatedly."""

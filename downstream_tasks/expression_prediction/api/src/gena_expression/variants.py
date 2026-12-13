@@ -75,8 +75,8 @@ class Variant:
         """Create a variant from a VCF-like record object."""
 
         chrom = getattr(record, "chrom", getattr(record, "CHROM", None))
-        pos = int(getattr(record, "pos", getattr(record, "POS"))) - 1
-        ref = getattr(record, "ref", getattr(record, "REF"))
+        pos = int(getattr(record, "pos", getattr(record, "POS", None))) - 1
+        ref = getattr(record, "ref", getattr(record, "REF", None))
         alts = getattr(record, "alts", getattr(record, "ALT", None))
         alt = alts[0] if isinstance(alts, (list, tuple)) else alts
         identifier = getattr(record, "id", getattr(record, "ID", None))

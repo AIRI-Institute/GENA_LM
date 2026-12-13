@@ -135,94 +135,6 @@ class ExpressionDeltaScorer:
 
 
 @dataclass(frozen=True)
-class TokenWindowScorer:
-    """Score directly over model token positions.
-
-    This preserves the attached ATAC scoring behavior:
-
-    ``alt_logits[:, start:end, :].sum(dim=1) - wt_logits[:, start:end, :].sum(dim=1)``
-    """
-
-    output: str = "atac"
-    tokens_left: int = 37
-    tokens_right: int = 37
-    center_token: Literal["middle", "variant", "tss"] = "middle"
-    aggregate: Literal["sum", "mean", "max", "max_abs_delta"] = "sum"
-    sign: Literal["alt-ref", "ref-alt"] = "alt-ref"
-    channel: int | None = 0
-    name: str = "token_window"
-
-    def _select_channel(self, logits: Any):
-        """Select or average the configured logit channel."""
-
-        if logits.ndim == 3:
-            if logits.shape[-1] == 1:
-                return logits[:, :, 0]
-            if self.channel is None:
-                return logits.mean(dim=-1)
-            return logits[:, :, int(self.channel)]
-        if logits.ndim == 2:
-            return logits
-        raise ValueError(f"Expected 2D or 3D logits, got shape {tuple(logits.shape)}")
-
-    def _aggregate(self, values: Any):
-        """Aggregate token values across the scoring window."""
-
-        if self.aggregate == "sum":
-            return values.sum(dim=1)
-        if self.aggregate == "mean":
-            return values.mean(dim=1)
-        if self.aggregate == "max":
-            return values.max(dim=1).values
-        raise ValueError("max_abs_delta is applied after delta calculation.")
-
-    def score(self, prediction: PairPrediction) -> ScoringResult:
-        """Score a token window around the common middle point."""
-
-        wt_logits = prediction.ref.logits
-        alt_logits = prediction.alt.logits
-        wt_num_tokens = wt_logits.shape[1]
-        alt_num_tokens = alt_logits.shape[1]
-        common_middle_point = ((wt_num_tokens // 2) + (alt_num_tokens // 2)) // 2
-
-        start = common_middle_point - self.tokens_left
-        end = common_middle_point + self.tokens_right
-        if start < 0:
-            start = 0
-        if end > min(wt_num_tokens, alt_num_tokens):
-            end = min(wt_num_tokens, alt_num_tokens)
-        if start < 0 or end < 0 or end <= start:
-            raise ValueError(f"Invalid token scoring window: start={start}, end={end}")
-
-        wt_slice = wt_logits[:, start:end, :] if wt_logits.ndim == 3 else wt_logits[:, start:end]
-        alt_slice = alt_logits[:, start:end, :] if alt_logits.ndim == 3 else alt_logits[:, start:end]
-        wt_values = self._select_channel(wt_slice)
-        alt_values = self._select_channel(alt_slice)
-        if self.aggregate == "max_abs_delta":
-            score_tensor = (alt_values - wt_values).abs().max(dim=1).values
-        else:
-            score_tensor = self._aggregate(alt_values) - self._aggregate(wt_values)
-        if self.sign == "ref-alt":
-            score_tensor = -score_tensor
-
-        values = score_tensor.detach().float().cpu().reshape(-1).tolist()
-        score = float(values[0]) if len(values) == 1 else [float(value) for value in values]
-        return ScoringResult(
-            name=self.name,
-            score=score,
-            prediction=prediction,
-            score_window=ScoreWindow(start=start, end=end, center=common_middle_point, units="token"),
-            provenance={
-                "scorer": type(self).__name__,
-                "output": self.output,
-                "aggregate": self.aggregate,
-                "sign": self.sign,
-                "copied_behavior": "attached CAGI5_bench atac_seq token window",
-            },
-        )
-
-
-@dataclass(frozen=True)
 class TrackWindowScorer:
     """Score a coordinate-aware token track inside a sequence window.
 
@@ -1551,7 +1463,10 @@ class ScorerSet:
 
         if isinstance(self.scorers, Mapping):
             return self.scorers.items()
-        return ((scorer.name, scorer) for scorer in self.scorers)
+        items = [(scorer.name, scorer) for scorer in self.scorers]
+        if len({name for name, _ in items}) != len(items):
+            raise ValueError("Duplicate scorer names. Use a mapping with unique aliases.")
+        return items
 
     def score(self, prediction: PairPrediction) -> VariantReport:
         """Score a prediction pair with every scorer."""

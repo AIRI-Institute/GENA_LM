@@ -263,14 +263,18 @@ class _TrackIntervalIndex:
         """Index valid track rows and prepare optional prefix integrals."""
 
         self.rows = [dict(row) for row in rows if int(row["end"]) > int(row["start"])]
+        # Minus-strand model rows arrive in descending genomic order.
+        if self.rows and int(self.rows[0]["start"]) > int(self.rows[-1]["start"]):
+            self.rows.sort(key=lambda row: int(row["start"]))
         self.value_key = value_key
         self.starts = [int(row["start"]) for row in self.rows]
         self.ends = [int(row["end"]) for row in self.rows]
         self.values = [float(row[value_key]) for row in self.rows]
-        self.fast = all(
+        self.disjoint = all(
             self.starts[index] >= self.ends[index - 1]
             for index in range(1, len(self.rows))
-        ) and all(isfinite(value) for value in self.values)
+        )
+        self.fast = self.disjoint and all(isfinite(value) for value in self.values)
 
         self.prefix_area = [0.0]
         self.prefix_coverage = [0]
@@ -287,7 +291,11 @@ class _TrackIntervalIndex:
             return 0.0, 0
         weighted_sum = 0.0
         total_weight = 0
-        for row, value in zip(self.rows, self.values):
+        # A non-finite value prevents prefix subtraction but not binary search.
+        left = bisect_right(self.ends, start) if self.disjoint else 0
+        right = bisect_left(self.starts, end) if self.disjoint else len(self.rows)
+        for i in range(left, right):
+            row, value = self.rows[i], self.values[i]
             overlap_start = max(int(row["start"]), start)
             overlap_end = min(int(row["end"]), end)
             if overlap_end <= overlap_start:
@@ -425,7 +433,7 @@ def _aligned_delta_rows(
     if alt_values is None:
         alt_values = []
         for alt_start, alt_end in mapped_intervals:
-            area, coverage = alt_index._scan_integral(alt_start, alt_end)
+            area, coverage = alt_index.integral(alt_start, alt_end)
             alt_values.append(area / coverage if coverage else None)
 
     rows: list[dict[str, Any]] = []

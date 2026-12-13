@@ -17,6 +17,17 @@ from ..config import (
 from ..inference.outputs import PairPrediction, Prediction, retain_pair_prediction
 
 
+def _json_safe(value: Any) -> Any:
+    """Represent uncovered or non-finite scores as JSON null."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, Mapping):
+        return {key: _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    return value
+
+
 @dataclass(frozen=True)
 class ScoreWindow:
     """A sequence or token window used by a scorer."""
@@ -116,7 +127,7 @@ class PredictionScoringResult:
             "warnings": list(self.warnings),
             "provenance": dict(self.provenance or {}),
         }
-        text = json.dumps(payload, indent=2, sort_keys=True)
+        text = json.dumps(_json_safe(payload), indent=2, sort_keys=True, allow_nan=False)
         if path is not None:
             Path(path).write_text(text, encoding="utf-8")
         return text
@@ -396,7 +407,7 @@ class ScoringResult:
             "warnings": list(self.warnings),
             "provenance": dict(self.provenance or {}),
         }
-        text = json.dumps(payload, indent=2, sort_keys=True)
+        text = json.dumps(_json_safe(payload), indent=2, sort_keys=True, allow_nan=False)
         if path is not None:
             Path(path).write_text(text, encoding="utf-8")
         return text
@@ -583,19 +594,24 @@ class ScoringResult:
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
         paths = []
+        import matplotlib.pyplot as plt
+
         stem = self._safe_filename(self.name)
         has_pair = self.prediction is not None and self.prediction.pair is not None
         if has_pair or self.delta_track is None:
             variant_path = directory / f"{stem}.variant.png"
-            self.plot_variant(save_path=variant_path)
+            fig, _ = self.plot_variant(save_path=variant_path)
+            plt.close(fig)
             paths.append(variant_path)
         if self.ref_track is not None and self.alt_track is not None and self.delta_track is not None:
             tracks_path = directory / f"{stem}.tracks.png"
-            self.plot_tracks(save_path=tracks_path)
+            fig, _ = self.plot_tracks(save_path=tracks_path)
+            plt.close(fig)
             paths.append(tracks_path)
         if self.delta_track is not None:
             delta_path = directory / f"{stem}.delta.png"
-            self.plot_delta_track(save_path=delta_path)
+            fig, _ = self.plot_delta_track(save_path=delta_path)
+            plt.close(fig)
             paths.append(delta_path)
         return paths
 
@@ -796,7 +812,9 @@ class VariantReport:
 
         import pandas as pd
 
-        return pd.concat([result.to_frame() for result in self.results.values()], ignore_index=True)
+        return pd.concat(
+            [result.to_frame().assign(name=name) for name, result in self.results.items()], ignore_index=True,
+        )
 
     def __getitem__(self, name: str) -> ScoringResult:
         """Return one named result from the report."""
@@ -808,9 +826,17 @@ class VariantReport:
 
         import matplotlib.pyplot as plt
 
-        names = list(self.results)
-        scores = [self.results[name].score for name in names]
-        scalar_scores = [score[0] if isinstance(score, list) else score for score in scores]
+        names, scalar_scores = [], []
+        for name, result in self.results.items():
+            score = result.score
+            if isinstance(score, (list, Mapping)):
+                components = score.items() if isinstance(score, Mapping) else enumerate(score)
+                for key, value in components:
+                    names.append(f"{name} [{key}]")
+                    scalar_scores.append(value)
+            else:
+                names.append(name)
+                scalar_scores.append(score)
         fig, ax = plt.subplots(figsize=kwargs.pop("figsize", (8.0, max(2.4, 0.35 * len(names)))))
         ax.barh(names, scalar_scores)
         ax.axvline(0, color="black", linewidth=0.8)
@@ -838,7 +864,9 @@ class PredictionReport:
 
         import pandas as pd
 
-        return pd.concat([result.to_frame() for result in self.results.values()], ignore_index=True)
+        return pd.concat(
+            [result.to_frame().assign(name=name) for name, result in self.results.items()], ignore_index=True,
+        )
 
     def __getitem__(self, name: str) -> PredictionScoringResult:
         """Return one named result from the report."""

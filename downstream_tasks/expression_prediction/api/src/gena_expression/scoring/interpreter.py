@@ -76,11 +76,11 @@ class VariantInterpreter:
         center: int | str | Feature = "tss",
         grouping: GroupingMode = "no_grouping",
         pair_execution: PairExecutionMode = "separate",
-        preprocessing_workers: int = 0,
+        preprocessing_workers: int | None = None,
         preprocessing_backend: PreprocessingBackend = "process",
         max_records_per_forward: int | None = None,
         max_pairs_per_forward: int | None = None,
-        prefetch_batches: int = 1,
+        prefetch_batches: int | None = None,
         show_progress: bool = True,
         coordinate_system: Literal["auto", "0-based", "1-based"] = "auto",
         on_error: Literal["raise", "warn", "skip", "exit"] = "raise",
@@ -216,11 +216,11 @@ class VariantInterpreter:
         center: int | str | Feature = "tss",
         grouping: GroupingMode = "no_grouping",
         pair_execution: PairExecutionMode = "separate",
-        preprocessing_workers: int = 0,
+        preprocessing_workers: int | None = None,
         preprocessing_backend: PreprocessingBackend = "process",
         max_records_per_forward: int | None = None,
         max_pairs_per_forward: int | None = None,
-        prefetch_batches: int = 1,
+        prefetch_batches: int | None = None,
         show_progress: bool = True,
         on_error: Literal["raise", "warn", "skip", "exit"] = "raise",
         retention: RetentionLike = None,
@@ -300,11 +300,11 @@ class VariantInterpreter:
         center: int | str | Feature,
         grouping: GroupingMode,
         pair_execution: PairExecutionMode = "separate",
-        preprocessing_workers: int = 0,
+        preprocessing_workers: int | None = None,
         preprocessing_backend: PreprocessingBackend = "process",
         max_records_per_forward: int | None = None,
         max_pairs_per_forward: int | None = None,
-        prefetch_batches: int = 1,
+        prefetch_batches: int | None = None,
         show_progress: bool = True,
         retention: RetentionPolicy | RetentionLike = None,
     ) -> list[ScoringResult | VariantReport]:
@@ -480,11 +480,12 @@ class VariantInterpreter:
         if on_error not in {"raise", "warn", "skip", "exit"}:
             raise ValueError("on_error must be 'raise', 'warn', 'skip', or 'exit'.")
 
-    @staticmethod
-    def _handle_scoring_error(exc: Exception, *, item: Any, on_error: str) -> None:
+    def _handle_scoring_error(self, exc: Exception, *, item: Any, on_error: str) -> None:
         """Raise, exit, warn, or silently skip one scoring failure."""
 
-        if on_error == "raise":
+        pool = getattr(self.model, "_worker_pool", None)
+        if on_error == "raise" or getattr(pool, "_closed", False):
+            # A failed replica cannot process any later rows.
             raise exc
         if on_error == "exit":
             raise SystemExit(f"Scoring failed for {item}: {exc}") from exc

@@ -85,7 +85,7 @@ class Prediction:
             values = logits_cpu[0, positions]
         else:
             raise ValueError(f"Expected 2D or 3D logits, got shape {tuple(logits_cpu.shape)}")
-        return TrackPrediction(name=name, values=[float(value) for value in values], tokens=self.tokens.tokens, channel=channel)
+        return TrackPrediction(name=name, values=values.tolist(), tokens=self.tokens.tokens, channel=channel)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize lightweight prediction metadata."""
@@ -208,6 +208,10 @@ def retain_prediction(
             or (retention.outputs == "full" and retention.logits)
         )
     }
+    if not retention.logits and retention.outputs == "full":
+        expression = outputs.get("expression")
+        if hasattr(expression, "clone"):
+            outputs["expression"] = expression.clone()
     changes: dict[str, Any] = {
         "sequence": prediction.sequence if retention.sequence else None,
         "logits": prediction.logits if retention.logits else None,

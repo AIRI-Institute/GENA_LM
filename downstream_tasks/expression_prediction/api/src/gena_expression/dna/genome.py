@@ -240,19 +240,25 @@ class Genome:
     ) -> str:
         """Fetch a 0-based half-open sequence interval, padding out-of-bounds."""
 
-        fasta = self._handle()
-        reference = self.normalize_chrom(chrom)
-        chrom_len = fasta.get_reference_length(reference)
-        left_pad = pad * max(0, -start)
-        right_pad = pad * max(0, end - chrom_len)
-        fetch_start = max(0, start)
-        fetch_end = min(chrom_len, end)
-        sequence = fasta.fetch(reference, fetch_start, fetch_end).upper()
-        sequence = left_pad + sequence + right_pad
+        sequence, _, _, _ = self._fetch_interval(chrom, start, end, pad)
         if strand == "-":
             table = str.maketrans("ACGTNacgtn", "TGCANtgcan")
             sequence = sequence.translate(table)[::-1].upper()
         return sequence
+
+    def _fetch_interval(self, chrom: str, start: int, end: int, pad: str) -> tuple[str, str, int, int]:
+        """Return padded bases and the actual source interval in forward coordinates."""
+        if end < start or len(pad) != 1:
+            raise ValueError("Expected start <= end and a single padding base.")
+        reference = self.normalize_chrom(chrom)
+        fasta = self._handle()
+        chrom_len = fasta.get_reference_length(reference)
+        lo = min(chrom_len, max(0, start))
+        hi = min(chrom_len, max(0, end))
+        bases = fasta.fetch(reference, lo, hi).upper()
+        left = min(end - start, max(0, -start))
+        right = end - start - left - len(bases)
+        return pad * left + bases + pad * right, reference, lo, hi
 
     def sequence(
         self,
@@ -266,22 +272,14 @@ class Genome:
     ) -> AnnotatedSequence:
         """Fetch an interval as an :class:`AnnotatedSequence`."""
 
-        normalized = self.normalize_chrom(chrom)
-        sequence = self.fetch(normalized, start, end, strand="+")
-        cmap = CoordinateMap(
-            (
-                CoordinateSegment(
-                    0,
-                    len(sequence),
-                    source="genome",
-                    chrom=normalized,
-                    source_start=max(0, start),
-                    source_end=max(0, start) + len(sequence),
-                    strand="+",
-                    metadata={"build": self.build},
-                ),
-            )
-        )
+        sequence, normalized, lo, hi = self._fetch_interval(chrom, start, end, "N")
+        # Padding bases have no source coordinates.
+        cmap = CoordinateMap((
+            CoordinateSegment(
+                lo - start, hi - start, source="genome", chrom=normalized,
+                source_start=lo, source_end=hi, strand="+", metadata={"build": self.build},
+            ),
+        ) if lo < hi else ())
         features = []
         if include_features:
             features.append(
@@ -317,7 +315,10 @@ class Genome:
         start = int(center) - int(size) // 2
         seq = self.sequence(chrom, start, start + int(size), strand=strand, include_features=include_features, name=name)
         if center_feature_name is not None:
-            seq = seq.add_feature(center_feature_name, int(size) // 2, int(size) // 2 + 1, type=center_feature_name)
+            position = int(size) // 2
+            if strand == "-":
+                position = int(size) - 1 - position
+            seq = seq.add_feature(center_feature_name, position, position + 1, type=center_feature_name)
         return seq
 
     def features(
